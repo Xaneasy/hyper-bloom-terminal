@@ -1,0 +1,4 @@
+//! Tauri commands: thin IPC wrappers that delegate to managed state. Names and shapes are fixed
+//! by docs/CONTRACTS.md.
+
+pub mod data;
