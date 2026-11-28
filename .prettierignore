@@ -1,0 +1,8 @@
+dist
+node_modules*
+src-tauri
+sdk
+*.nosync
+package-lock.json
+*.md
+docs
