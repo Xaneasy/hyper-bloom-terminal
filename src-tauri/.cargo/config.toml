@@ -1,0 +1,3 @@
+# Desktop is iCloud-synced; a *.nosync name keeps the multi-GB build output out of iCloud.
+[build]
+target-dir = "target.nosync"
