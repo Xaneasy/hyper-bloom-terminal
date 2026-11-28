@@ -1,50 +1,38 @@
 import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
+import { useCapabilities } from "./lib/useCapabilities";
+import { PanelHost, panels } from "./panels";
 import "./App.css";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+// Single fixed panel until M2 brings the dockview workspace.
+const quoteDef = panels.get("quote");
+if (!quoteDef) throw new Error('Panel "quote" is not registered');
+const workspacePanel = quoteDef;
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
-  }
+function App() {
+  const [params, setParams] = useState(workspacePanel.defaultParams);
+  const capabilities = useCapabilities();
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
+    <div className="hbt-app">
+      <header className="hbt-app__bar">
+        <span className="hbt-app__brand metal-text">Hyper Bloom Terminal</span>
+        {capabilities.status === "error" && (
+          <span className="hbt-app__warning" role="alert" title={capabilities.error.message}>
+            Could not load provider status: {capabilities.error.message}
+          </span>
+        )}
+      </header>
+      <main className="hbt-app__workspace">
+        <div className="hbt-app__slot">
+          <PanelHost
+            def={workspacePanel}
+            params={params}
+            onParamsChange={setParams}
+            capabilities={capabilities.status === "ok" ? capabilities.data : undefined}
+          />
+        </div>
+      </main>
+    </div>
   );
 }
 

@@ -1,0 +1,127 @@
+.hbt-quote {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.hbt-quote__id {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.hbt-quote__symbol {
+  flex: none;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+}
+
+.hbt-quote__name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hbt-quote__headline {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.hbt-quote__price {
+  color: var(--text-primary);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-medium);
+  line-height: var(--line-tight);
+}
+
+.hbt-quote__change {
+  display: inline-flex;
+  gap: var(--space-3);
+  font-size: var(--text-lg);
+}
+
+.hbt-quote__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: var(--space-3) var(--space-5);
+}
+
+.hbt-quote__cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.hbt-quote__cell dt {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.hbt-quote__cell dd {
+  overflow: hidden;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hbt-quote__footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.hbt-quote__loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  color: var(--text-muted);
+}
+
+.hbt-quote__skeleton {
+  display: block;
+  width: 160px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-3);
+  animation: hbt-quote-pulse 1.6s var(--ease) infinite;
+}
+
+@keyframes hbt-quote-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hbt-quote__skeleton {
+    animation: none;
+  }
+}
+
+.hbt-quote__symbol-form {
+  display: flex;
+}
+
+.hbt-quote__symbol-input {
+  width: 96px;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  text-transform: uppercase;
+}
+
+.hbt-quote__symbol-input:hover {
+  border-color: var(--border-strong);
+}

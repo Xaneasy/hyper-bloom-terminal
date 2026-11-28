@@ -1,0 +1,19 @@
+.hbt-bubble {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-bubble);
+  box-shadow: var(--shadow-md), var(--shadow-inset-top);
+}
+
+.hbt-bubble__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-4);
+}

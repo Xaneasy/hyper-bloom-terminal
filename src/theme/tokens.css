@@ -1,0 +1,119 @@
+/*
+ * Design tokens. Graphite base with brushed-silver accents.
+ * Components reference these variables only; no literal colors outside this file.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces: deepest to most raised. */
+  --bg-0: #0e1013;
+  --bg-1: #15181c;
+  --bg-2: #1c2025;
+  --bg-3: #252a30;
+  --bg-hover: #2c3239;
+  --bg-active: #343b43;
+
+  /* Borders */
+  --border-subtle: rgba(200, 208, 218, 0.07);
+  --border: rgba(200, 208, 218, 0.12);
+  --border-strong: rgba(200, 208, 218, 0.22);
+
+  /* Brushed silver */
+  --silver-1: #e4e8ed;
+  --silver-2: #b9c0c8;
+  --silver-3: #8a929c;
+  --metal-text: #cfd5dc;
+  /* Barely-there sheen so headers read as brushed metal, not chrome. */
+  --metal-header: linear-gradient(
+    180deg,
+    rgba(228, 232, 237, 0.06) 0%,
+    rgba(228, 232, 237, 0.015) 100%
+  );
+  --metal-border: linear-gradient(
+    90deg,
+    rgba(185, 192, 200, 0.05) 0%,
+    rgba(185, 192, 200, 0.28) 50%,
+    rgba(185, 192, 200, 0.05) 100%
+  );
+
+  /* Text */
+  --text-primary: #e6e9ed;
+  --text-secondary: #a9b0b9;
+  --text-muted: #6d757f;
+  --text-inverse: #0e1013;
+
+  /* Market direction: muted so long sessions don't fatigue the eye. */
+  --up: #5fb38a;
+  --up-bg: rgba(95, 179, 138, 0.12);
+  --down: #d9706b;
+  --down-bg: rgba(217, 112, 107, 0.12);
+  --flat: var(--text-secondary);
+
+  /* Status tones (provenance, alerts) */
+  --status-live: var(--up);
+  --status-live-bg: var(--up-bg);
+  --status-delayed: #d1a65a;
+  --status-delayed-bg: rgba(209, 166, 90, 0.12);
+  --status-eod: #8a929c;
+  --status-eod-bg: rgba(138, 146, 156, 0.14);
+  --status-error: var(--down);
+  --status-error-bg: var(--down-bg);
+
+  /* Focus */
+  --focus-ring-color: rgba(150, 180, 220, 0.75);
+  --focus-ring: 0 0 0 2px var(--bg-0), 0 0 0 4px var(--focus-ring-color);
+  --selection-bg: rgba(150, 180, 220, 0.3);
+
+  /* Link groups (panels sharing a symbol) */
+  --link-red: #c56b6b;
+  --link-green: #6ba886;
+  --link-blue: #6b8fc5;
+  --link-yellow: #c9b16a;
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-bubble: 14px;
+  --radius-pill: 999px;
+
+  /* Spacing scale (4px base) */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 48px;
+
+  /* Shadows */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --shadow-inset-top: inset 0 1px 0 rgba(228, 232, 237, 0.05);
+
+  /* Type */
+  --font-ui:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  --font-mono:
+    ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 20px;
+  --text-2xl: 28px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --line-tight: 1.2;
+  --line-normal: 1.45;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 120ms;
+  --duration: 200ms;
+}

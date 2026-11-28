@@ -1,0 +1,48 @@
+.hbt-error {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 120px;
+  padding: var(--space-6) var(--space-5);
+  text-align: center;
+}
+
+.hbt-error__kind {
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--status-error-bg);
+  color: var(--status-error);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+}
+
+.hbt-error__message {
+  max-width: 48ch;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.hbt-error__retry {
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-5);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-3);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  transition: background var(--duration-fast) var(--ease);
+}
+
+.hbt-error__retry:hover {
+  background: var(--bg-hover);
+}
+
+.hbt-error__retry:active {
+  background: var(--bg-active);
+}
