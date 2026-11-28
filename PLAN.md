@@ -201,6 +201,13 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 4. iCloud eviction + breadth (25+ panels) — `*.nosync`, push every milestone; registry + wiring pattern; slipping panels ship as empty states.
 5. Free-tier limits / delayed data — per-host limiters, symbol caps with explicit "limit reached" state, delay/venue always in the badge.
 
+### Decisions (2026-11-29, user-approved)
+- 13F Holders panel is fund-first; per-ticker holders = labelled empty state ("needs a holdings-aggregation provider").
+- Store access: SDK via `hbt.sql()` over the local API + Parquet mirror written on demand and at app exit.
+- EDGAR contact email asked on first run (plugin-store, not secret); EDGAR panels show "set contact email" until set.
+- Local API: port 8765 (configurable), fresh token per launch in `<app data>/api.json` (0600), read by the SDK.
+- All listed dependencies (shortlist + [NEW]) approved. ts-rs not used in v1.
+
 ## Checkpoints
 
 ## Autonomy (filled in during prep)
