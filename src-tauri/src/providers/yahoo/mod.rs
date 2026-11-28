@@ -137,8 +137,8 @@ fn interpret_response(
 }
 
 /// Nominal length of one bar. Week and month are not fixed (holidays, 28-31 day months), so
-/// they use their longest span: it is only an upper bound, and `bars_as_of` caps it by
-/// `regularMarketTime`, which Yahoo sends on every chart response.
+/// they use their longest span. `bars_as_of` only uses this to test whether
+/// `regularMarketTime` falls inside a bar, and as the end of an intraday bar.
 fn nominal_bar_secs(interval: Interval) -> i64 {
     match interval {
         Interval::M1 => 60,
@@ -154,9 +154,14 @@ fn nominal_bar_secs(interval: Interval) -> i64 {
 
 /// When a bar series is "as of". Bar timestamps are OPEN times, but the newest bar's close is
 /// the price at its end, or at `regularMarketTime` if the bar is still forming (a 1d bar
-/// mid-session opened at 09:30 but closes at the live price). So: the end of the newest bar,
-/// capped by `regularMarketTime` when known, and never earlier than that bar's open. A
-/// historical window that ended long ago keeps its own bar end, not today's market time.
+/// mid-session opened at 09:30 but closes at the live price).
+///
+/// - `regularMarketTime` inside the newest bar: that time (forming bar, or the latest bar
+///   after the close).
+/// - Otherwise (a historical window): intraday bars use their nominal end, which is the real
+///   end for all but a session's last bar. Daily and wider bars use their open, because a
+///   nominal 24h/7d/31d end lands after the real session close (a Friday daily bar would be
+///   dated Saturday). Provenance may understate freshness, never overstate it.
 fn bars_as_of(
     last_bar_ts: Option<i64>,
     interval: Interval,
@@ -164,9 +169,10 @@ fn bars_as_of(
 ) -> Option<DateTime<Utc>> {
     let open = last_bar_ts?;
     let end = open.saturating_add(nominal_bar_secs(interval));
-    let ts = match market_time {
-        Some(mt) => end.min(mt.timestamp()).max(open),
-        None => end,
+    let ts = match market_time.map(|mt| mt.timestamp()) {
+        Some(mt) if mt < end => mt.max(open),
+        _ if nominal_bar_secs(interval) < 86_400 => end,
+        _ => open,
     };
     DateTime::<Utc>::from_timestamp(ts, 0)
 }
@@ -556,10 +562,30 @@ mod tests {
     }
 
     #[test]
-    fn bars_as_of_historical_window_uses_bar_end_not_market_time() {
+    fn bars_as_of_historical_window_never_overstates_freshness() {
         let mt = "2026-11-27T21:00:00Z".parse().unwrap();
-        let got = bars_as_of(Some(ts("2025-01-31T14:30:00Z")), Interval::D1, Some(mt));
-        assert_eq!(got, "2025-02-01T14:30:00Z".parse().ok());
+        // Friday daily/weekly/monthly bars: a nominal end would land on Saturday or later,
+        // after the real close, so the open is used.
+        let fri_open = ts("2025-01-31T14:30:00Z");
+        for interval in [Interval::D1, Interval::W1, Interval::Mo1] {
+            let got = bars_as_of(Some(fri_open), interval, Some(mt));
+            assert_eq!(
+                got,
+                DateTime::<Utc>::from_timestamp(fri_open, 0),
+                "{interval}"
+            );
+        }
+        // Intraday bars end at open + interval.
+        let got = bars_as_of(Some(ts("2025-01-31T15:00:00Z")), Interval::M5, Some(mt));
+        assert_eq!(got, "2025-01-31T15:05:00Z".parse().ok());
+    }
+
+    #[test]
+    fn bars_as_of_latest_daily_bar_after_close_is_market_time() {
+        // Fetched on Saturday: the Friday bar's close is the 21:00Z closing price.
+        let mt = "2026-11-27T21:00:00Z".parse().unwrap();
+        let got = bars_as_of(Some(ts("2026-11-27T14:30:00Z")), Interval::D1, Some(mt));
+        assert_eq!(got, Some(mt));
     }
 
     #[test]
