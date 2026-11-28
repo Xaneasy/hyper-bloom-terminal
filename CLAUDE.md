@@ -10,8 +10,8 @@ Modern Bloomberg-style market terminal (Tauri desktop app) for retail traders an
 ## Commands
 - Install: `npm install`
 - Run / dev: `npm run tauri dev`
-- Test: `npm test` and `cd src-tauri && cargo test`
-- Lint / format: `npm run typecheck`; `cd src-tauri && cargo clippy -- -D warnings && cargo fmt --check`
+- Test: `npm test` and `cargo test --manifest-path src-tauri/Cargo.toml` (full gate: `./scripts/check.sh` from M1)
+- Lint / format: `npm run typecheck`; `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`; `cargo fmt --manifest-path src-tauri/Cargo.toml --check`
 - Build: `npm run tauri build`
 
 ## Layout
@@ -31,4 +31,4 @@ Modern Bloomberg-style market terminal (Tauri desktop app) for retail traders an
 - DuckDB `bundled` feature makes the first Rust build slow (5-15 min).
 
 ## Current focus
-- Planning v1 milestones (see PLAN.md).
+- Overnight build M1-M4 (see PLAN.md Status/Autonomy).

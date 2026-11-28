@@ -1,9 +1,9 @@
 # Hyper Bloom Terminal (HBT)
 
 ## Status
-Mode: interactive
-Phase: plan
-Current milestone: none (planning)
+Mode: unattended
+Phase: build
+Current milestone: M1 — Core contracts + first live panel
 Branch: feat/v1-foundation
 Last updated: 2026-11-29
 
@@ -210,7 +210,36 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 
 ## Checkpoints
 
-## Autonomy (filled in during prep)
+## Autonomy (filled in during prep, 2026-11-29)
+- Approved dependencies: the shortlist in docs/RESEARCH.md + every item under "Dependencies by milestone"
+  (thiserror, async-trait, chrono, uuid, quick-xml, subtle, tauri-plugin-dialog, tauri-plugin-notification,
+  tempfile + tower dev-only, zustand, cmdk, eslint + typescript-eslint + eslint-plugin-react-hooks + prettier,
+  Python: hatchling, httpx, pandas, polars + pyarrow optional, websockets, pytest). ts-rs: NO.
+  Small transitive/companion pieces are fine (e.g. @tauri-apps/plugin-store JS side, @eslint/js, globals,
+  @types/*). Anything else → Blockers, don't add.
+- Defaults:
+  - Default retail layout → Watchlist left, Chart center, Quote + News right, Market overview bottom
+    (panels not built yet are simply left out until their milestone).
+  - Starter watchlist → AAPL, MSFT, NVDA, AMZN, SPY, QQQ, BTC-USD.
+  - Fonts → system UI stack + system monospace for numbers; no font packages.
+  - Up/down colors → muted green/red that fit the graphite/silver theme, as design tokens.
+  - Default chart → 6 months, daily candles.
+  - App icon → keep Tauri default until M10.
+  - Decisions listed under "Decisions" above are final.
+- When stuck: log it under Blockers with a recommendation, defer that task, carry on; commit + push what's clean.
+- Run through: **M4**. After M4 is done (reviewed + re-saved), add a Blockers entry "Planned stop after M4 for
+  user review" and set `Phase: blocked` so overnight.sh stops. Do not start M5.
+- Unattended command rules (only allowlisted commands work in -p mode):
+  - No `cd`: use `cargo <cmd> --manifest-path src-tauri/Cargo.toml` and run npm from the repo root.
+  - Run project scripts as `./scripts/<name>.sh` (chmod +x them when created).
+  - Python: create the venv with `python3 -m venv sdk/python/.venv.nosync`; then use only
+    `sdk/python/.venv.nosync/bin/pip ...` and `sdk/python/.venv.nosync/bin/python -m pytest ...`.
+  - No curl: fixture recording must go through a Rust or Python script (e.g. an `#[ignore]` cargo test or
+    `scripts/record_fixtures.sh` that calls cargo/python), never by hand-writing JSON.
+  - Tests must never touch the real macOS Keychain (use the in-memory SecretStore); keyring use stays behind
+    `#[ignore]` live tests, or a Keychain prompt will hang the run.
+  - Nobody can look at the GUI overnight: verify with `npm run build`, typecheck, tests and
+    `cargo build`. List visual checks needed ("open app, confirm X") in the Log for the morning.
 
 ## Blockers
 
