@@ -3,7 +3,7 @@
 ## Status
 Mode: unattended
 Phase: build
-Current milestone: M1 — Core contracts + first live panel
+Current milestone: M2 — Workspace engine, store, Chart, pop-out (next)
 Branch: feat/v1-foundation
 Last updated: 2026-11-29
 
@@ -97,14 +97,15 @@ Stable contracts (M1/M2): `Envelope<T>{data, provenance}`, `Capability` enum, `P
 registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `DataService`
 (request → cache → provider → store), frontend `PanelDef` registry.
 
-### M1: Core contracts + first live panel (M) — done when: `npm run tauri dev` opens a themed window with a Quote panel showing AAPL's real Yahoo price + provenance badge; check.sh green; registry tests pass — [todo]
-- [ ] T1.1 Tooling: eslint (flat, typescript-eslint, react-hooks), prettier, `npm run lint`, vitest.config.ts, scripts/check.sh, scripts/check_no_mock.sh — files: package.json, eslint.config.js, .prettierrc, vitest.config.ts, scripts/* — (parallel: yes w/ T1.2, T1.6)
-- [ ] T1.2 Rust contracts: HbtError (thiserror → {kind,message,retryable}), Provenance{source,fetched_at,as_of,delay,cache_hit}, Envelope<T>, Bar/Quote/Interval, Capability, Provider trait, registry (capability+priority, key gating), DataRequest{Quote,Bars}, net::HttpClient stub; tests — files: src-tauri/Cargo.toml, src-tauri/src/{error.rs,request.rs}, src-tauri/src/model/*, src-tauri/src/providers/{mod.rs,registry.rs}, src-tauri/src/net/mod.rs — (parallel: yes w/ T1.1, T1.6)
-- [ ] T1.3 Net layer: reqwest rustls, governor per host, backoff+jitter on 429/5xx, Retry-After, configurable UA; tests — files: src-tauri/src/net/{mod.rs,retry.rs} — (parallel: yes w/ T1.4, after T1.2)
-- [ ] T1.4 Yahoo v8 chart provider: pure parse_chart → Bars + meta → Quote (with delay); configurable base URL; record fixtures (AAPL 1d/5m, 1y/1d, invalid); tests — files: src-tauri/src/providers/yahoo/{mod.rs,chart.rs}, src-tauri/tests/fixtures/yahoo/*, scripts/record_fixtures.sh — (parallel: yes w/ T1.3)
-- [ ] T1.5 DataService + `query`/`list_capabilities` commands; remove greet; strict CSP — files: src-tauri/src/service.rs, src-tauri/src/commands/*, src-tauri/src/lib.rs, src-tauri/tauri.conf.json — (parallel: no)
-- [ ] T1.6 Frontend foundation: design tokens (graphite + brushed silver), global CSS, typed ipc.ts, types.ts, Bubble/PanelHeader/ProvenanceBadge/EmptyState/ErrorState — files: src/theme/*, src/lib/{ipc.ts,types.ts}, src/components/* — (parallel: yes)
-- [ ] T1.7 PanelDef registry {id,title,mnemonics,category,requiredCapabilities,emptyState,component,defaultParams,linkable,toRequest,toPython} + Quote (DES) panel in App; tests — files: src/panels/{registry.ts,index.ts}, src/panels/quote/*, src/App.tsx, src/panels/__tests__/* — (parallel: no, after T1.6)
+### M1: Core contracts + first live panel (M) — done when: `npm run tauri dev` opens a themed window with a Quote panel showing AAPL's real Yahoo price + provenance badge; check.sh green; registry tests pass — [done]
+- Contract shapes: docs/CONTRACTS.md (written before T1.2/T1.6 so both sides match)
+- [x] T1.1 Tooling: eslint (flat, typescript-eslint, react-hooks), prettier, `npm run lint`, vitest.config.ts, scripts/check.sh, scripts/check_no_mock.sh — files: package.json, eslint.config.js, .prettierrc, vitest.config.ts, scripts/* — (parallel: yes w/ T1.2, T1.6)
+- [x] T1.2 Rust contracts: HbtError (thiserror → {kind,message,retryable}), Provenance{source,fetched_at,as_of,delay,cache_hit}, Envelope<T>, Bar/Quote/Interval, Capability, Provider trait, registry (capability+priority, key gating), DataRequest{Quote,Bars}, net::HttpClient stub; tests — files: src-tauri/Cargo.toml, src-tauri/src/{error.rs,request.rs}, src-tauri/src/model/*, src-tauri/src/providers/{mod.rs,registry.rs}, src-tauri/src/net/mod.rs — (parallel: yes w/ T1.1, T1.6)
+- [x] T1.3 Net layer: reqwest rustls, governor per host, backoff+jitter on 429/5xx, Retry-After, configurable UA; tests — files: src-tauri/src/net/{mod.rs,retry.rs} — (parallel: yes w/ T1.4, after T1.2)
+- [x] T1.4 Yahoo v8 chart provider: pure parse_chart → Bars + meta → Quote (with delay); configurable base URL; record fixtures (AAPL 1d/5m, 1y/1d, invalid); tests — files: src-tauri/src/providers/yahoo/{mod.rs,chart.rs}, src-tauri/tests/fixtures/yahoo/*, scripts/record_fixtures.sh — (parallel: yes w/ T1.3)
+- [x] T1.5 DataService + `query`/`list_capabilities` commands; remove greet; strict CSP — files: src-tauri/src/service.rs, src-tauri/src/commands/*, src-tauri/src/lib.rs, src-tauri/tauri.conf.json — (parallel: no)
+- [x] T1.6 Frontend foundation: design tokens (graphite + brushed silver), global CSS, typed ipc.ts, types.ts, Bubble/PanelHeader/ProvenanceBadge/EmptyState/ErrorState — files: src/theme/*, src/lib/{ipc.ts,types.ts}, src/components/* — (parallel: yes)
+- [x] T1.7 PanelDef registry {id,title,mnemonics,category,requiredCapabilities,emptyState,component,defaultParams,linkable,toRequest,toPython} + Quote (DES) panel in App; tests — files: src/panels/{registry.ts,index.ts}, src/panels/quote/*, src/App.tsx, src/panels/__tests__/* — (parallel: no, after T1.6)
 
 ### M2: Workspace engine, store, Chart, pop-out (L) — done when: dockview holds Quote + Chart with split/resize/tab/maximize/drag; two named layouts survive restart; red link group drives both; a panel pops out to a second native window and stays linked; repeat bars fetch served from DuckDB (cache-hit badge); export writes CSV/Parquet/JSON — [todo]
 - [ ] T2.1 Store: DuckDB in app data, migrations, bars/quotes tables w/ provenance cols, TTL per capability, Appender upserts, range reads, export via COPY TO; tempfile tests — files: src-tauri/src/store/{mod.rs,schema.rs,cache.rs,export.rs}, src-tauri/Cargo.toml — (parallel: yes)
@@ -209,6 +210,7 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - All listed dependencies (shortlist + [NEW]) approved. ts-rs not used in v1.
 
 ## Checkpoints
+- M1 build: b76f329 — M1 reviewed: 4d02d1f
 
 ## Autonomy (filled in during prep, 2026-11-29)
 - Approved dependencies: the shortlist in docs/RESEARCH.md + every item under "Dependencies by milestone"
@@ -242,9 +244,39 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
     `cargo build`. List visual checks needed ("open app, confirm X") in the Log for the morning.
 
 ## Blockers
+- 2026-11-29 M1 setup: `node_modules` is a real dir and `node_modules.nosync` was empty (CLAUDE.md wants a
+  symlink, else iCloud may evict packages). The unattended permissions blocked the mv/ln. — recommendation: run
+  `rmdir node_modules.nosync && mv node_modules node_modules.nosync && ln -s node_modules.nosync node_modules`.
+- 2026-11-29 M1 setup: cargo run from the repo root ignores `src-tauri/.cargo/config.toml`, so earlier builds
+  wrote `src-tauri/target` (iCloud-synced). check.sh now passes `--target-dir`; writing a root `.cargo/config.toml`
+  was blocked as a sensitive file. — recommendation: add `<repo>/.cargo/config.toml` with
+  `[build] target-dir = "src-tauri/target.nosync"`, then `rm -rf src-tauri/target`.
+- 2026-11-29 M1 review (contract decision): `not_found` stops DataService fall-through. Once a keyed provider
+  (Finnhub) sits above Yahoo, a symbol Finnhub doesn't cover (^GSPC, EURUSD=X) never reaches Yahoo. —
+  recommendation: before M3, let `not_found` (and provider-specific "unsupported" errors) fall through and return
+  the first provider's not_found if all fail. Needs your OK because it changes CONTRACTS.md.
 
 ## Deferred
+- M1 review: no hook-level tests for useDataQuery's effect (timer scheduling, cleanup, refetch). Needs a DOM test
+  env (jsdom + @testing-library/react), not on the approved list; pure reducer/poll-decision fns are tested.
+- M1 review: Yahoo fallback "open" uses the first surviving bar even if the 09:30 bar was null. Check against
+  `currentTradingPeriod.regular.start` (M5 hardening of Yahoo).
+- M1 review: `HbtError` doesn't serialize `retry_after_secs`; the seconds are in the message only. Consider an
+  optional contract field when the UI shows a retry countdown.
+- M1 review: tokio `net`/`io-util` features only serve test servers; move to dev-deps once nothing in lib needs them
+  (the M4 axum API will need `net` anyway).
+- M1 review: `quotePython` always appends " US Equity" (wrong for FX/crypto). Fix with real ticker parsing in M4 (T4.3/T4.5).
+- M1 review: `check_no_mock.sh` is name-based; hard-coded numbers would pass it. Reviewers keep checking by eye.
+- M1 review r2: zero/past `Retry-After` on every 429 uses the full retry budget back-to-back (server said "now";
+  only the host limiter spaces them). Consider `policy.backoff(attempt)` as a floor.
+- M1 review r2: bare-429 counter is per request, not per streak (by design); add a test pinning it. "after 1 attempts" plural nit.
+- M1 review r2: the last hourly bar of a historical session is dated 30 min past the 16:00 close (open + 60m).
+  Fix with exchange session hours (`currentTradingPeriod`) in M5 Yahoo hardening.
 - In-app scripting / backtest panel — biggest effort, quants already do this in Python via the SDK.
 
 ## Log
 - 2026-11-29 Scope approved. Scaffold rebuilt after iCloud evicted the first copy.
+- 2026-11-29 M1 done: Rust contracts, net layer (limiter/retry), Yahoo chart provider, DataService, themed Quote panel.
+  Review r1 fixed 429/5xx retry classification and bar `as_of`; r2 found no Critical/High; its Medium (as_of
+  overshoot on historical bars) fixed. Morning visual check: `npm run tauri dev` → graphite window, Quote panel
+  shows AAPL's real price + provenance badge.
