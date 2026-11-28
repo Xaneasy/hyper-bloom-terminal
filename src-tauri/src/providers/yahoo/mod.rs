@@ -90,14 +90,8 @@ impl Provider for YahooProvider {
                 data.quote,
                 Provenance::fetched_now(ID, data.as_of, data.delay),
             )),
-            DataRequest::Bars { .. } => {
-                // A series is "as of" its newest bar; `regularMarketTime` would be wrong for
-                // a historical window that ended long ago.
-                let as_of = data
-                    .series
-                    .bars
-                    .last()
-                    .and_then(|b| DateTime::<Utc>::from_timestamp(b.ts, 0));
+            DataRequest::Bars { interval, .. } => {
+                let as_of = bars_as_of(data.series.bars.last().map(|b| b.ts), interval, data.as_of);
                 DataResponse::Bars(Envelope::new(
                     data.series,
                     Provenance::fetched_now(ID, as_of, data.delay),
@@ -114,6 +108,8 @@ fn interpret_response(
     symbol: &str,
     interval: Interval,
 ) -> HbtResult<ChartData> {
+    // Defensive only: HttpClient turns 429s into `RateLimited` itself, so this is unreachable
+    // through `fetch` today. Don't rely on it.
     if resp.status == 429 {
         let retry_after_secs = resp
             .headers
@@ -138,6 +134,41 @@ fn interpret_response(
         ))),
         Err(e) => Err(e),
     }
+}
+
+/// Nominal length of one bar. Week and month are not fixed (holidays, 28-31 day months), so
+/// they use their longest span: it is only an upper bound, and `bars_as_of` caps it by
+/// `regularMarketTime`, which Yahoo sends on every chart response.
+fn nominal_bar_secs(interval: Interval) -> i64 {
+    match interval {
+        Interval::M1 => 60,
+        Interval::M5 => 5 * 60,
+        Interval::M15 => 15 * 60,
+        Interval::M30 => 30 * 60,
+        Interval::H1 => 60 * 60,
+        Interval::D1 => 86_400,
+        Interval::W1 => 7 * 86_400,
+        Interval::Mo1 => 31 * 86_400,
+    }
+}
+
+/// When a bar series is "as of". Bar timestamps are OPEN times, but the newest bar's close is
+/// the price at its end, or at `regularMarketTime` if the bar is still forming (a 1d bar
+/// mid-session opened at 09:30 but closes at the live price). So: the end of the newest bar,
+/// capped by `regularMarketTime` when known, and never earlier than that bar's open. A
+/// historical window that ended long ago keeps its own bar end, not today's market time.
+fn bars_as_of(
+    last_bar_ts: Option<i64>,
+    interval: Interval,
+    market_time: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    let open = last_bar_ts?;
+    let end = open.saturating_add(nominal_bar_secs(interval));
+    let ts = match market_time {
+        Some(mt) => end.min(mt.timestamp()).max(open),
+        None => end,
+    };
+    DateTime::<Utc>::from_timestamp(ts, 0)
 }
 
 /// A short, char-safe excerpt of an unparseable error body, or the parse detail if empty.
@@ -510,6 +541,41 @@ mod tests {
     fn non_json_success_is_a_parse_error() {
         let err = interpret_response(&response(200, "<html>"), "AAPL", Interval::D1).unwrap_err();
         assert_eq!(err.kind(), "parse");
+    }
+
+    fn ts(s: &str) -> i64 {
+        s.parse::<DateTime<Utc>>().unwrap().timestamp()
+    }
+
+    #[test]
+    fn bars_as_of_forming_bar_is_capped_by_market_time() {
+        // Mid-session daily bar: opened 14:30Z, live price at 18:00Z.
+        let mt = "2026-11-27T18:00:00Z".parse().unwrap();
+        let got = bars_as_of(Some(ts("2026-11-27T14:30:00Z")), Interval::D1, Some(mt));
+        assert_eq!(got, Some(mt));
+    }
+
+    #[test]
+    fn bars_as_of_historical_window_uses_bar_end_not_market_time() {
+        let mt = "2026-11-27T21:00:00Z".parse().unwrap();
+        let got = bars_as_of(Some(ts("2025-01-31T14:30:00Z")), Interval::D1, Some(mt));
+        assert_eq!(got, "2025-02-01T14:30:00Z".parse().ok());
+    }
+
+    #[test]
+    fn bars_as_of_never_precedes_bar_open_and_handles_missing_inputs() {
+        // A market time older than the bar's open (stale meta) falls back to the open.
+        let open = ts("2026-11-27T14:30:00Z");
+        let stale = "2026-11-26T21:00:00Z".parse().unwrap();
+        assert_eq!(
+            bars_as_of(Some(open), Interval::M5, Some(stale)),
+            DateTime::<Utc>::from_timestamp(open, 0)
+        );
+        assert_eq!(
+            bars_as_of(Some(open), Interval::M5, None),
+            DateTime::<Utc>::from_timestamp(open + 300, 0)
+        );
+        assert_eq!(bars_as_of(None, Interval::D1, Some(stale)), None);
     }
 
     #[test]

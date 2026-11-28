@@ -201,8 +201,16 @@ async fn fetch_bars_end_to_end() {
     let DataResponse::Bars(env) = resp else {
         panic!("expected bars");
     };
+    // The fixture was recorded mid-session, so the newest daily bar is still forming: its
+    // close is the live price at `regularMarketTime`, not the price at the bar's open.
     let last = env.data.bars.last().unwrap();
-    assert_eq!(env.provenance.as_of.map(|t| t.timestamp()), Some(last.ts));
+    let as_of = env.provenance.as_of.unwrap().timestamp();
+    let market_time: serde_json::Value = serde_json::from_str(AAPL_1Y_1D).unwrap();
+    let market_time = market_time["chart"]["result"][0]["meta"]["regularMarketTime"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(as_of, market_time);
+    assert!(as_of > last.ts && as_of < last.ts + 86_400);
 }
 
 #[tokio::test]
