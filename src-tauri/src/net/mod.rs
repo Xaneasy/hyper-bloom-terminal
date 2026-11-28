@@ -47,6 +47,7 @@ pub struct HttpConfig {
     /// Whole-request timeout (connect + headers + body), per attempt.
     pub timeout: Duration,
     /// Extra attempts after the first for retryable failures (transport, 429, 500/502/503/504).
+    /// A 429 without `Retry-After` gets at most one retry regardless.
     pub max_retries: u32,
     /// Applies to any host without an entry in `host_limits`.
     pub default_limit: HostLimit,
@@ -194,7 +195,10 @@ impl HttpClient {
     /// - Non-retryable statuses (2xx, 3xx, 4xx except 429, 501, ...) come back as a response
     ///   at once, so providers can parse the source's own error payload.
     /// - 429 and 500/502/503/504 are retried, honouring `Retry-After`; a `Retry-After` above
-    ///   `max_retry_after` returns `RateLimited` without sleeping.
+    ///   `max_retry_after` returns at once without sleeping (`RateLimited` for 429,
+    ///   `Provider` for 5xx).
+    /// - A 429 without `Retry-After` is retried at most once: the server is throttling us
+    ///   and won't say for how long, so hammering it with the full budget only extends it.
     /// - When retries run out: 429 is `RateLimited`, 5xx is `Provider`, and a transport
     ///   failure is the last `Network` error.
     pub async fn get(&self, url: &str, query: &[(&str, &str)]) -> HbtResult<HttpResponse> {
@@ -204,6 +208,7 @@ impl HttpClient {
         let attempts = policy.total_attempts();
 
         let mut attempt = 0;
+        let mut bare_429_retries = 0;
         loop {
             limiter.until_ready().await;
             let is_last = attempt + 1 >= attempts;
@@ -212,17 +217,14 @@ impl HttpClient {
                 Ok(resp) => {
                     let retry_after = retry_after_from_headers(&resp.headers, Utc::now());
                     if let Some(too_long) = retry_after.filter(|d| *d > policy.max_retry_after) {
-                        let secs = ceil_secs(too_long);
-                        return Err(HbtError::RateLimited {
-                            message: format!(
-                                "{host} returned {} and asked to retry after {secs}s",
-                                resp.status
-                            ),
-                            retry_after_secs: Some(secs),
-                        });
+                        return Err(retry_after_too_long(&host, resp.status, too_long));
                     }
-                    if is_last {
-                        return Err(exhausted(&host, resp.status, attempts, retry_after));
+                    let bare_429 = resp.status == 429 && retry_after.is_none();
+                    if is_last || (bare_429 && bare_429_retries >= MAX_BARE_429_RETRIES) {
+                        return Err(exhausted(&host, resp.status, attempt + 1, retry_after));
+                    }
+                    if bare_429 {
+                        bare_429_retries += 1;
                     }
                     retry_after.unwrap_or_else(|| policy.backoff(attempt))
                 }
@@ -259,12 +261,37 @@ impl HttpClient {
     }
 }
 
+/// Retries allowed for a 429 that carries no `Retry-After`, on top of which the overall
+/// `max_retries` budget still applies.
+const MAX_BARE_429_RETRIES: u32 = 1;
+
 fn exhausted(host: &str, status: u16, attempts: u32, retry_after: Option<Duration>) -> HbtError {
     let message = format!("{host} returned {status} after {attempts} attempts");
     if status == 429 {
+        let retry_after_secs = retry_after.map(ceil_secs);
+        // The wire error carries `retry_after_secs`, but the message is what a user reads.
+        let message = match retry_after_secs {
+            Some(secs) => format!("{message}; retry after {secs}s"),
+            None => message,
+        };
         HbtError::RateLimited {
             message,
-            retry_after_secs: retry_after.map(ceil_secs),
+            retry_after_secs,
+        }
+    } else {
+        HbtError::Provider(message)
+    }
+}
+
+/// A `Retry-After` above `max_retry_after`. Only a 429 is a rate limit; a 5xx asking us to wait
+/// is the source being down, which the UI should present as a provider problem.
+fn retry_after_too_long(host: &str, status: u16, wait: Duration) -> HbtError {
+    let secs = ceil_secs(wait);
+    let message = format!("{host} returned {status} and asked to retry after {secs}s");
+    if status == 429 {
+        HbtError::RateLimited {
+            message,
+            retry_after_secs: Some(secs),
         }
     } else {
         HbtError::Provider(message)
@@ -466,12 +493,8 @@ mod tests {
 
     #[tokio::test]
     async fn persistent_429_becomes_rate_limited_with_host() {
-        let (url, hits) = serve_script(vec![
-            TOO_MANY,
-            TOO_MANY,
-            ("429 Too Many Requests", "Retry-After: 0\r\n", "x"),
-        ])
-        .await;
+        const RETRY_NOW: Reply = ("429 Too Many Requests", "Retry-After: 0\r\n", "x");
+        let (url, hits) = serve_script(vec![TOO_MANY, RETRY_NOW, RETRY_NOW]).await;
         let c = HttpClient::new(HttpConfig {
             max_retries: 2,
             ..fast_config()
@@ -481,11 +504,44 @@ mod tests {
         assert_eq!(
             err,
             HbtError::RateLimited {
-                message: "127.0.0.1 returned 429 after 3 attempts".into(),
+                message: "127.0.0.1 returned 429 after 3 attempts; retry after 0s".into(),
                 retry_after_secs: Some(0),
             }
         );
         assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn bare_429_is_retried_only_once() {
+        // The trailing 200 must never be reached: a throttle with no Retry-After gets one retry.
+        let (url, hits) = serve_script(vec![TOO_MANY, TOO_MANY, TOO_MANY, OK]).await;
+        let err = client().get(&url, &[]).await.unwrap_err();
+        assert_eq!(
+            err,
+            HbtError::RateLimited {
+                message: "127.0.0.1 returned 429 after 2 attempts".into(),
+                retry_after_secs: None,
+            }
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn long_retry_after_on_5xx_is_a_provider_error() {
+        let (url, hits) = serve_script(vec![(
+            "503 Service Unavailable",
+            "Retry-After: 120\r\n",
+            "x",
+        )])
+        .await;
+        let started = Instant::now();
+        let err = client().get(&url, &[]).await.unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            err,
+            HbtError::Provider("127.0.0.1 returned 503 and asked to retry after 120s".into())
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -502,6 +558,7 @@ mod tests {
             } => {
                 assert_eq!(retry_after_secs, Some(120));
                 assert!(message.contains("127.0.0.1"), "{message}");
+                assert!(message.contains("120s"), "{message}");
             }
             other => panic!("expected RateLimited, got {other:?}"),
         }
