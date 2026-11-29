@@ -1,7 +1,11 @@
-//! The one entry point for data: validates a `DataRequest`, picks providers from the registry and
-//! falls through between them. Tauri commands (and, from M4, the local API) call only this.
+//! The one entry point for data: validates a `DataRequest`, answers from the local store when it
+//! holds a fresh copy, otherwise picks providers from the registry and falls through between
+//! them, writing successes back to the store. Tauri commands (and, from M4, the local API) call
+//! only this.
 
 use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
 
 use crate::error::{HbtError, HbtResult};
 use crate::model::{Capability, CapabilityStatus};
@@ -9,6 +13,7 @@ use crate::net::HttpClient;
 use crate::providers::yahoo::YahooProvider;
 use crate::providers::{KeyPresence, NoKeys, ProviderRegistry};
 use crate::request::{DataRequest, DataResponse};
+use crate::store::Store;
 
 /// Yahoo is the only keyless source, so it sits at a fixed middle priority: keyed, documented
 /// providers added later can go above it and still have it as the fallback.
@@ -17,14 +22,42 @@ pub const YAHOO_PRIORITY: i32 = 100;
 pub struct DataService {
     registry: ProviderRegistry,
     keys: Arc<dyn KeyPresence>,
+    store: Option<Arc<Store>>,
 }
 
 impl DataService {
+    /// A service without a local store: every query goes to the providers.
     pub fn new(registry: ProviderRegistry, keys: Arc<dyn KeyPresence>) -> Self {
-        Self { registry, keys }
+        Self {
+            registry,
+            keys,
+            store: None,
+        }
     }
 
-    /// Validates `req`, then tries each usable provider in priority order.
+    /// A service that serves fresh copies from `store` and writes provider answers back to it.
+    pub fn with_store(
+        registry: ProviderRegistry,
+        keys: Arc<dyn KeyPresence>,
+        store: Arc<Store>,
+    ) -> Self {
+        Self {
+            registry,
+            keys,
+            store: Some(store),
+        }
+    }
+
+    pub fn store(&self) -> Option<&Arc<Store>> {
+        self.store.as_ref()
+    }
+
+    /// Validates `req`, returns the store's copy if it is within its TTL (`cache_hit` true),
+    /// otherwise tries each usable provider in priority order and stores the answer.
+    ///
+    /// Store failures never fail the query: the store is an optimization over the providers, so
+    /// a read error counts as a miss and a write error still returns the fresh response. Both are
+    /// logged to stderr so a broken store is visible rather than silently slow.
     ///
     /// Fall-through policy: a provider error moves on to the next provider when another source
     /// could plausibly succeed: transient failures (`retryable()`: network, rate limited,
@@ -34,18 +67,67 @@ impl DataService {
     /// retrying elsewhere would only hide. When every provider fails, the last error wins,
     /// because it comes from the final fallback the user would otherwise have been served by.
     pub async fn query(&self, req: DataRequest) -> HbtResult<DataResponse> {
+        self.query_at(req, Utc::now()).await
+    }
+
+    /// `query` with the clock as a parameter, so tests can step past a TTL.
+    pub(crate) async fn query_at(
+        &self,
+        req: DataRequest,
+        now: DateTime<Utc>,
+    ) -> HbtResult<DataResponse> {
         let req = req.validate()?;
+        if let Some(hit) = self.read_store(&req, now).await {
+            return Ok(hit);
+        }
+        let resp = self.fetch_from_providers(&req).await?;
+        self.write_store(&req, &resp).await;
+        Ok(resp)
+    }
+
+    /// The store's fresh copy of `req`, or `None` on a miss, without a store, or on any store
+    /// failure (logged; see `query_at`).
+    async fn read_store(&self, req: &DataRequest, now: DateTime<Utc>) -> Option<DataResponse> {
+        let store = Arc::clone(self.store.as_ref()?);
+        let key_req = req.clone();
+        match tokio::task::spawn_blocking(move || store.get_fresh(&key_req, now)).await {
+            Ok(Ok(hit)) => hit,
+            Ok(Err(err)) => {
+                eprintln!("hbt store: read failed for {req:?}, fetching instead: {err}");
+                None
+            }
+            Err(join_err) => {
+                eprintln!("hbt store: read task failed for {req:?}, fetching instead: {join_err}");
+                None
+            }
+        }
+    }
+
+    /// Stores a provider answer; failures are logged, not returned (see `query_at`).
+    async fn write_store(&self, req: &DataRequest, resp: &DataResponse) {
+        let Some(store) = self.store.as_ref().map(Arc::clone) else {
+            return;
+        };
+        let (key_req, resp) = (req.clone(), resp.clone());
+        match tokio::task::spawn_blocking(move || store.put(&resp, &key_req)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => eprintln!("hbt store: write failed for {req:?}, not cached: {err}"),
+            Err(join_err) => {
+                eprintln!("hbt store: write task failed for {req:?}, not cached: {join_err}")
+            }
+        }
+    }
+
+    async fn fetch_from_providers(&self, req: &DataRequest) -> HbtResult<DataResponse> {
         let cap = req.capability();
         let providers = self.registry.resolve(cap, self.keys.as_ref());
         if providers.is_empty() {
             return Err(self.unavailable(cap));
         }
 
-        // M2: check the cache, then the local store, here before touching any provider, and
-        // write successful responses back after the loop.
         let mut last_err = None;
         for provider in providers {
-            match provider.fetch(&req).await {
+            match provider.fetch(req).await {
                 Ok(resp) if resp.capability() == cap => return Ok(resp),
                 Ok(resp) => {
                     return Err(HbtError::Internal(format!(
@@ -100,14 +182,18 @@ fn falls_through(err: &HbtError) -> bool {
     err.retryable() || matches!(err, HbtError::Parse(_))
 }
 
-/// The service the app runs with: Yahoo for quotes and bars, and no keys until the keychain
-/// store lands (M3).
-pub fn build_default_service() -> HbtResult<DataService> {
+/// The service the app runs with: Yahoo for quotes and bars, no keys until the keychain store
+/// lands (M3), and the local store when the app could open one.
+pub fn build_default_service(store: Option<Arc<Store>>) -> HbtResult<DataService> {
     let http = HttpClient::new(YahooProvider::http_config())?;
     let yahoo = YahooProvider::new(http, YahooProvider::DEFAULT_BASE_URL);
     let mut registry = ProviderRegistry::new();
     registry.register(Arc::new(yahoo), YAHOO_PRIORITY)?;
-    Ok(DataService::new(registry, Arc::new(NoKeys)))
+    let keys = Arc::new(NoKeys);
+    Ok(match store {
+        Some(store) => DataService::with_store(registry, keys, store),
+        None => DataService::new(registry, keys),
+    })
 }
 
 #[cfg(test)]
@@ -115,6 +201,7 @@ mod tests {
     use super::*;
     use crate::model::{BarSeries, Delay, Envelope, Interval, Provenance, Quote, RangeKey, Span};
     use crate::providers::Provider;
+    use crate::store::ttl_for;
     use async_trait::async_trait;
     use std::sync::Mutex;
 
@@ -235,6 +322,15 @@ mod tests {
         fn service(self) -> (DataService, Arc<Mutex<Vec<&'static str>>>) {
             (
                 DataService::new(self.registry, Arc::new(NoKeys)),
+                self.calls,
+            )
+        }
+
+        fn service_with_store(self) -> (DataService, Arc<Store>, Arc<Mutex<Vec<&'static str>>>) {
+            let store = Arc::new(Store::open_in_memory().unwrap());
+            (
+                DataService::with_store(self.registry, Arc::new(NoKeys), Arc::clone(&store)),
+                store,
                 self.calls,
             )
         }
@@ -396,6 +492,113 @@ mod tests {
         assert_eq!(resp.capability(), Capability::Bars);
     }
 
+    #[tokio::test]
+    async fn repeat_query_is_served_from_the_store() {
+        let (svc, store, log) = Harness::new()
+            .with("only", 0, None, Behavior::Answer)
+            .service_with_store();
+        let first = svc.query(quote("aapl")).await.unwrap();
+        assert!(!first.provenance().cache_hit);
+
+        // Different raw spelling, same validated request: the store key uses the normalized one.
+        let second = svc.query(quote(" AAPL")).await.unwrap();
+        assert!(second.provenance().cache_hit);
+        assert_eq!(second.provenance().source, "only");
+        assert_eq!(
+            second.provenance().fetched_at,
+            first.provenance().fetched_at
+        );
+        assert_eq!(calls(&log), ["only"], "provider called once");
+        assert!(store.get_any(&quote("AAPL")).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn stale_store_entry_is_refetched() {
+        let (svc, _store, log) = Harness::new()
+            .with("only", 0, None, Behavior::Answer)
+            .service_with_store();
+        let req = quote("AAPL");
+        let fetched = svc.query_at(req.clone(), Utc::now()).await.unwrap();
+        let fetched_at = fetched.provenance().fetched_at;
+
+        let within = fetched_at + ttl_for(&req) - chrono::Duration::seconds(1);
+        assert!(
+            svc.query_at(req.clone(), within)
+                .await
+                .unwrap()
+                .provenance()
+                .cache_hit
+        );
+        assert_eq!(calls(&log), ["only"]);
+
+        let past = fetched_at + ttl_for(&req) + chrono::Duration::seconds(1);
+        let refetched = svc.query_at(req, past).await.unwrap();
+        assert!(!refetched.provenance().cache_hit);
+        assert_eq!(calls(&log), ["only", "only"]);
+    }
+
+    #[tokio::test]
+    async fn provider_error_is_not_cached() {
+        let (svc, store, log) = Harness::new()
+            .with(
+                "down",
+                0,
+                None,
+                Behavior::Fail(HbtError::Network("down".into())),
+            )
+            .service_with_store();
+        for _ in 0..2 {
+            assert_eq!(
+                svc.query(quote("AAPL")).await.unwrap_err().kind(),
+                "network"
+            );
+        }
+        assert_eq!(
+            calls(&log),
+            ["down", "down"],
+            "each query retries the provider"
+        );
+        assert!(store.get_any(&quote("AAPL")).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn different_symbol_is_a_store_miss() {
+        let (svc, _store, log) = Harness::new()
+            .with("only", 0, None, Behavior::Answer)
+            .service_with_store();
+        svc.query(quote("AAPL")).await.unwrap();
+        let other = svc.query(quote("MSFT")).await.unwrap();
+        assert!(!other.provenance().cache_hit);
+        assert_eq!(calls(&log), ["only", "only"]);
+    }
+
+    #[tokio::test]
+    async fn bars_are_cached_too() {
+        let (svc, _store, log) = Harness::new()
+            .with("only", 0, None, Behavior::Answer)
+            .service_with_store();
+        let req = DataRequest::Bars {
+            symbol: "SPY".into(),
+            interval: Interval::D1,
+            span: Span::Range {
+                range: RangeKey::Mo6,
+            },
+        };
+        svc.query(req.clone()).await.unwrap();
+        let again = svc.query(req).await.unwrap();
+        assert!(again.provenance().cache_hit);
+        assert_eq!(again.capability(), Capability::Bars);
+        assert_eq!(calls(&log), ["only"]);
+    }
+
+    #[test]
+    fn store_accessor_reflects_construction() {
+        let (plain, _) = Harness::new().service();
+        assert!(plain.store().is_none());
+        let (stored, store, _) = Harness::new().service_with_store();
+        assert!(Arc::ptr_eq(stored.store().unwrap(), &store));
+    }
+
     #[test]
     fn capabilities_reports_registry_status() {
         let (svc, _) = Harness::new()
@@ -408,7 +611,7 @@ mod tests {
 
     #[test]
     fn default_service_registers_yahoo_for_quote_and_bars() {
-        let svc = build_default_service().unwrap();
+        let svc = build_default_service(None).unwrap();
         let status = svc.capabilities();
         let caps: Vec<Capability> = status.iter().map(|s| s.capability).collect();
         assert_eq!(caps, [Capability::Quote, Capability::Bars]);
@@ -423,7 +626,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "network: calls the live Yahoo endpoint"]
     async fn live_service_quote_aapl() {
-        let svc = build_default_service().unwrap();
+        let svc = build_default_service(None).unwrap();
         let resp = svc.query(quote("aapl")).await.unwrap();
         assert_eq!(resp.provenance().source, "yahoo");
         match resp {

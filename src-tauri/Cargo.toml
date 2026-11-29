@@ -30,6 +30,11 @@ governor = "0.10.4"
 thiserror = "2.0"
 async-trait = "0.1.92"
 chrono = { version = "0.4.45", default-features = false, features = ["serde", "clock", "std"] }
+# parquet + json are compiled in (not downloaded at runtime) so COPY TO exports work offline.
+duckdb = { version = "1.20001.0", features = ["bundled", "parquet", "json"] }
+tauri-plugin-store = "2.5.1"
+tauri-plugin-dialog = "2.8.4"
+uuid = { version = "1.29.3", features = ["v4"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -39,3 +44,6 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
