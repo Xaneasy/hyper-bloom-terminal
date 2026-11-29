@@ -35,3 +35,6 @@ Modern Bloomberg-style market terminal (Tauri desktop app) for retail traders an
 
 ## Current focus
 - M2 review, then M3-M4 (see PLAN.md Status/Autonomy).
+
+## Code graph
+`graphify-out/graph.json` maps the code. For "where does X live" or "what depends on Y", (read `graphify-out/GRAPH_REPORT.md` too if it exists and) run `graphify query "<question>"`, `graphify explain "<name>"` or `graphify path "<A>" "<B>"` before grepping. The graph is refreshed with `graphify update .` after each milestone save.

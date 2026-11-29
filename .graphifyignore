@@ -1,0 +1,10 @@
+node_modules/
+node_modules.nosync/
+target/
+target.nosync/
+src-tauri/target/
+src-tauri/target.nosync/
+dist/
+graphify-out/
+*.lock
+package-lock.json
