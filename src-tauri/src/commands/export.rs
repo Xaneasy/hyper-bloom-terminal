@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
@@ -36,7 +37,12 @@ pub async fn export_data(
             .ok_or_else(|| HbtError::Internal("local store unavailable".into()))?,
     );
     // Makes sure the rows are in the store; a cache hit when the panel just showed this data.
-    state.query(req.clone()).await?;
+    let fetched_at = state.query(req.clone()).await?.provenance().fetched_at;
+    // Checked before the dialog so the user isn't asked for a path for an export that would
+    // only fail, and because the export reads the store, not this response: a failed
+    // write-back leaves an older entry there that would otherwise be exported silently.
+    let stored_at = stored_fetched_at(Arc::clone(&store), req.clone()).await?;
+    ensure_stored_is_current(stored_at, fetched_at)?;
 
     let Some(path) = pick_save_path(&app, &req, format).await? else {
         return Ok(None);
@@ -45,19 +51,55 @@ pub async fn export_data(
     let rows = export_blocking(store, req, format, path.clone())
         .await
         .map_err(|err| match err {
-            // The query above succeeded, so "never fetched" can't be the cause: the write-back
-            // failed (and was logged by DataService).
-            HbtError::NotFound(_) => HbtError::Internal(
-                "the data was fetched but the local store could not save it (see logs), \
-                 so there is nothing to export"
-                    .into(),
-            ),
+            // The entry was there a moment ago, so "never fetched" can't be the cause.
+            HbtError::NotFound(_) => not_saved_error(),
             other => other,
         })?;
     Ok(Some(ExportResult {
         path: path.display().to_string(),
         rows,
     }))
+}
+
+/// The documented rejection (docs/CONTRACTS.md) when the fetch succeeded but the store doesn't
+/// hold it. DataService logs the write-back failure itself.
+fn not_saved_error() -> HbtError {
+    HbtError::Internal(
+        "the data was fetched but the local store could not save it (see logs), \
+         so there is nothing to export"
+            .into(),
+    )
+}
+
+/// Ok when the store holds the data `query` just returned (or something newer, from a refresh
+/// that landed since). `stored` is the entry's fetched_at, `None` when there is no usable entry.
+///
+/// Compared in microseconds because that is what the store keeps: a fresh fetch's `Utc::now()`
+/// carries nanoseconds the stored copy has lost.
+pub fn ensure_stored_is_current(
+    stored: Option<DateTime<Utc>>,
+    fetched: DateTime<Utc>,
+) -> HbtResult<()> {
+    match stored {
+        Some(at) if at.timestamp_micros() >= fetched.timestamp_micros() => Ok(()),
+        _ => Err(not_saved_error()),
+    }
+}
+
+/// The stored entry's fetched_at. `get_any` also returns `None` when another request has since
+/// replaced rows inside the entry's window; that is treated as not stored too, since the export
+/// would then not be the rows the panel showed.
+async fn stored_fetched_at(
+    store: Arc<Store>,
+    req: DataRequest,
+) -> HbtResult<Option<DateTime<Utc>>> {
+    tokio::task::spawn_blocking(move || {
+        Ok(store
+            .get_any(&req)?
+            .map(|resp| resp.provenance().fetched_at))
+    })
+    .await
+    .map_err(|e| HbtError::Internal(format!("store read task failed: {e}")))?
 }
 
 /// Uses the plugin's callback API rather than `blocking_save_file`. The plugin already hops to
@@ -193,7 +235,8 @@ pub fn final_export_path(picked: PathBuf, ext: &str) -> HbtResult<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Interval, RangeKey};
+    use crate::model::{Delay, Envelope, Interval, Provenance, Quote, RangeKey};
+    use crate::request::DataResponse;
 
     fn bars(symbol: &str, span: Span) -> DataRequest {
         DataRequest::Bars {
@@ -201,6 +244,104 @@ mod tests {
             interval: Interval::D1,
             span,
         }
+    }
+
+    fn t(s: &str) -> DateTime<Utc> {
+        s.parse().unwrap()
+    }
+
+    fn quote_resp(symbol: &str, fetched_at: DateTime<Utc>) -> DataResponse {
+        DataResponse::Quote(Envelope::new(
+            Quote {
+                symbol: symbol.into(),
+                name: None,
+                price: 1.0,
+                prev_close: None,
+                change: None,
+                change_pct: None,
+                open: None,
+                day_high: None,
+                day_low: None,
+                volume: None,
+                currency: None,
+                exchange: None,
+                market_time: None,
+            },
+            Provenance {
+                source: "yahoo".into(),
+                fetched_at,
+                as_of: None,
+                delay: Delay::Delayed { minutes: None },
+                cache_hit: false,
+            },
+        ))
+    }
+
+    fn assert_not_saved(result: HbtResult<()>) {
+        let err = result.unwrap_err();
+        assert_eq!(err.kind(), "internal");
+        assert!(err.message().contains("could not save it"), "{err}");
+    }
+
+    #[test]
+    fn stored_entry_matching_or_newer_than_the_fetch_is_exported() {
+        let fetched = t("2026-11-29T15:00:00Z");
+        assert!(ensure_stored_is_current(Some(fetched), fetched).is_ok());
+        assert!(ensure_stored_is_current(Some(t("2026-11-29T15:00:01Z")), fetched).is_ok());
+    }
+
+    #[test]
+    fn sub_microsecond_precision_lost_in_the_store_still_matches() {
+        let fetched = t("2026-11-29T15:00:00.123456789Z");
+        let stored = t("2026-11-29T15:00:00.123456Z");
+        assert!(ensure_stored_is_current(Some(stored), fetched).is_ok());
+    }
+
+    #[test]
+    fn missing_or_older_entry_is_rejected_as_not_saved() {
+        let fetched = t("2026-11-29T15:00:00Z");
+        assert_not_saved(ensure_stored_is_current(None, fetched));
+        assert_not_saved(ensure_stored_is_current(
+            Some(t("2026-11-28T15:00:00Z")),
+            fetched,
+        ));
+        assert_not_saved(ensure_stored_is_current(
+            Some(t("2026-11-29T14:59:59.999999Z")),
+            fetched,
+        ));
+    }
+
+    #[tokio::test]
+    async fn yesterdays_entry_is_not_exported_after_todays_write_back_failed() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let req = DataRequest::Quote {
+            symbol: "AAPL".into(),
+        };
+        // Yesterday's fetch was saved; today's (what `query` returned) was not.
+        store
+            .put(&quote_resp("AAPL", t("2026-11-28T15:00:00Z")), &req)
+            .unwrap();
+        let today = t("2026-11-29T15:00:00Z");
+
+        let stored = stored_fetched_at(Arc::clone(&store), req.clone())
+            .await
+            .unwrap();
+        assert_eq!(stored, Some(t("2026-11-28T15:00:00Z")));
+        assert_not_saved(ensure_stored_is_current(stored, today));
+
+        // Once today's write-back lands, the same check passes.
+        store.put(&quote_resp("AAPL", today), &req).unwrap();
+        let stored = stored_fetched_at(Arc::clone(&store), req).await.unwrap();
+        assert!(ensure_stored_is_current(stored, today).is_ok());
+    }
+
+    #[tokio::test]
+    async fn never_stored_request_has_no_entry() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let req = DataRequest::Quote {
+            symbol: "MSFT".into(),
+        };
+        assert_eq!(stored_fetched_at(store, req).await.unwrap(), None);
     }
 
     #[test]

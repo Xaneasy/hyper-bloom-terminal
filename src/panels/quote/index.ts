@@ -28,11 +28,14 @@ export const quotePanel: PanelDef<QuoteParams> = {
 
 export { QuotePanel, QuoteBody } from "./QuotePanel";
 export { QuoteView, direction } from "./QuoteView";
-export type { QuoteParams } from "./params";
+export type { QuoteParams, SymbolCheck, SymbolDraftResult } from "./params";
 export {
+  checkSymbol,
   DEFAULT_QUOTE_PARAMS,
+  MAX_SYMBOL_LEN,
   normalizeSymbol,
   parseQuoteParams,
   quotePython,
   quoteRequest,
+  resolveSymbolDraft,
 } from "./params";

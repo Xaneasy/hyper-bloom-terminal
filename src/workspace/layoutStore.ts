@@ -1,7 +1,7 @@
 import { errorWithCause } from "./errors";
 import { migrateLayout, type LayoutFile } from "./layoutSchema";
 
-/** Key-value persistence the layout store sits on: plugin-store in the app, a Map in tests. */
+/** Key-value persistence the layout store sits on: Rust `layout_*` commands in the app, a Map in tests. */
 export interface LayoutBackend {
   get(key: string): Promise<unknown>;
   set(key: string, value: unknown): Promise<void>;
@@ -175,8 +175,8 @@ export interface Autosaver {
   /** Queues a save; each call restarts the delay so a drag saves once, at the end. */
   schedule(layout: LayoutFile): void;
   /**
-   * Saves the queued layout now (e.g. before the window closes). Rejects if the save fails.
-   * Does nothing while paused.
+   * Saves the queued layout now (e.g. before the window closes) and waits for any save already
+   * in flight. Rejects if the save it waits on fails. Does nothing while paused.
    */
   flush(): Promise<void>;
   /** Drops the queued layout without saving. */
@@ -198,10 +198,27 @@ export function createAutosaver(
   let pending: LayoutFile | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let paused = false;
+  // The latest save started. `pending` is cleared when a save starts, so without this a flush
+  // during a timer save would find nothing to do and resolve before the layout hit disk.
+  let inFlight: Promise<void> | null = null;
 
   const clearTimer = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
+  };
+
+  const startSave = (layout: LayoutFile, previous: Promise<void> | null): Promise<void> => {
+    const save = (async () => {
+      // One save at a time, so an older layout can never land after a newer one. The previous
+      // save's failure was already delivered to whoever started or awaited it.
+      if (previous) await previous.catch(() => undefined);
+      await store.saveCurrent(layout);
+    })();
+    const settle = () => {
+      if (inFlight === save) inFlight = null;
+    };
+    void save.then(settle, settle);
+    return save;
   };
 
   const flush = async () => {
@@ -209,7 +226,8 @@ export function createAutosaver(
     clearTimer();
     const layout = pending;
     pending = null;
-    if (layout) await store.saveCurrent(layout);
+    if (layout) inFlight = startSave(layout, inFlight);
+    if (inFlight) await inFlight;
   };
 
   const startTimer = () => {

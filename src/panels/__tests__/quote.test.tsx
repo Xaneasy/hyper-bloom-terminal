@@ -5,8 +5,11 @@ import {
   QuoteBody,
   QuotePanel,
   QuoteView,
+  checkSymbol,
   direction,
+  MAX_SYMBOL_LEN,
   normalizeSymbol,
+  resolveSymbolDraft,
   type QuoteParams,
 } from "../quote";
 import type { DataResponse, HbtError, Provenance, Quote } from "../../lib/types";
@@ -213,5 +216,68 @@ describe("normalizeSymbol", () => {
   it("trims and uppercases, rejecting blanks", () => {
     expect(normalizeSymbol("  brk-b ")).toBe("BRK-B");
     expect(normalizeSymbol("   ")).toBeNull();
+  });
+});
+
+describe("checkSymbol", () => {
+  // Each case mirrors src-tauri/src/request.rs normalize_symbol.
+  it("trims and uppercases a valid symbol", () => {
+    expect(checkSymbol("  brk-b ")).toEqual({ ok: true, symbol: "BRK-B" });
+    expect(checkSymbol("eurusd=x")).toEqual({ ok: true, symbol: "EURUSD=X" });
+  });
+
+  it.each([
+    ["blank", "   ", "symbol is empty"],
+    ["too long", "A".repeat(MAX_SYMBOL_LEN + 1), "longer than 32"],
+    ["inner space", "BRK B", "whitespace or control"],
+    ["inner tab", "AA\tPL", "whitespace or control"],
+    ["inner no-break space", "AA PL", "whitespace or control"],
+    ["control character", "AA\u0007PL", "whitespace or control"],
+  ])("rejects %s as invalid_request", (_, raw, message) => {
+    const check = checkSymbol(raw);
+    expect(check.ok).toBe(false);
+    if (check.ok) return;
+    expect(check.error.kind).toBe("invalid_request");
+    expect(check.error.retryable).toBe(false);
+    expect(check.error.message).toContain(message);
+  });
+
+  it("allows exactly the maximum length, counted in code points", () => {
+    expect(checkSymbol("A".repeat(MAX_SYMBOL_LEN)).ok).toBe(true);
+    // Astral characters are two UTF-16 units each but one Rust char.
+    expect(checkSymbol("\u{1D400}".repeat(MAX_SYMBOL_LEN)).ok).toBe(true);
+    expect(checkSymbol("\u{1D400}".repeat(MAX_SYMBOL_LEN + 1)).ok).toBe(false);
+  });
+
+  it("trims what Rust trims, not what JS trims", () => {
+    // U+0085 is White_Space: Rust trims it, JS trim doesn't.
+    expect(checkSymbol("\u0085AAPL\u0085")).toEqual({ ok: true, symbol: "AAPL" });
+    // U+FEFF is neither White_Space nor Cc: Rust keeps it, JS trim would strip it.
+    expect(checkSymbol("﻿AAPL")).toEqual({ ok: true, symbol: "﻿AAPL" });
+  });
+});
+
+describe("resolveSymbolDraft", () => {
+  it("submits a changed valid symbol, normalized", () => {
+    expect(resolveSymbolDraft(" msft ", "AAPL")).toEqual({
+      draft: "MSFT",
+      submit: "MSFT",
+      error: null,
+    });
+  });
+
+  it("submits nothing when the symbol is unchanged", () => {
+    expect(resolveSymbolDraft("aapl", "AAPL").submit).toBeNull();
+  });
+
+  it("reverts blank input to the current symbol", () => {
+    expect(resolveSymbolDraft("  ", "AAPL")).toEqual({ draft: "AAPL", submit: null, error: null });
+  });
+
+  it("keeps the draft and reports input Rust would reject", () => {
+    const result = resolveSymbolDraft("BRK B", "AAPL");
+    expect(result.draft).toBe("BRK B");
+    expect(result.submit).toBeNull();
+    expect(result.error?.kind).toBe("invalid_request");
   });
 });

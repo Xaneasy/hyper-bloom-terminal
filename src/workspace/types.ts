@@ -52,7 +52,8 @@ export interface WorkspaceApi {
   toJSON(): LayoutFile;
   /**
    * Replaces the docked layout. `layout.popouts` is not applied here: pop-out windows are
-   * reopened by the pop-out module. Throws (leaving an empty workspace) if dockview rejects it.
+   * reopened by the pop-out module. If dockview rejects it, puts the previous dock back when it can and throws
+   * `LayoutApplyError` (`previousKept` says whether it could).
    */
   fromJSON(layout: LayoutFile): void;
 }

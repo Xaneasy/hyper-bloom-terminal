@@ -84,7 +84,9 @@ interface HbtError {
   Resolves `null` when the user cancels. Rejects with `internal` "local store unavailable" when
   the app runs without a store, with `query`'s error if the data can't be fetched, with
   `internal` "... the local store could not save it (see logs) ..." if the fetch succeeded but
-  the write-back failed, and with `invalid_request` "... already exists ..." if adding the
+  the write-back failed (checked before the dialog opens: the stored entry must be at least as
+  new, by `fetched_at` to the microsecond, as the response `query` returned, so an older entry is
+  never exported in its place), and with `invalid_request` "... already exists ..." if adding the
   extension (below) would name an existing file the dialog never confirmed overwriting.
 - `set_link_symbol({ group: LinkGroup, symbol: string }) -> LinkChanged` (M2; rejects with
   `invalid_request` for a symbol `query` would reject). Stores the normalized symbol and
@@ -111,6 +113,40 @@ interface ExportResult { path: string; rows: number } // absolute path written, 
 The suggested file name is built from the request (`AAPL-bars-1d-6mo.csv`,
 `SPY-bars-1d-20260102-20260331.parquet`, `AAPL-quote.csv`), keeping only `[A-Za-z0-9._-]`. If the
 user types a name without an extension, the format's extension is added.
+
+### Windows, pop-outs and layouts (M2)
+No webview holds the store-plugin or window `destroy` permission (`capabilities/default.json` is
+`core:default` + `opener:default`). Closing windows and reading or writing layouts go through
+these commands, which check the calling window themselves. "Main only" commands reject with
+`invalid_request` when called from any other window.
+
+- `open_panel_window({ stateJson: string, title: string }) -> string` (called by main) opens a pop-out
+  and resolves to its label, `panel-<32 hex>`.
+- `get_popout_state({ label }) -> PopoutSnapshot` (rejects with `not_found` for an unknown label).
+- `update_popout_state({ label, seq: number, stateJson }) -> void` (from the pop-out). Stores
+  the state and forwards it to main as `hbt://popout-updated`. The pop-out sends updates
+  without awaiting each one, so they can arrive out of order: every update carries a per-window
+  `seq` that increases by one per update, starting above the `seq` in its `PopoutSnapshot` (so it
+  keeps increasing across a webview reload). An update whose `seq` is not above the last one
+  applied is stale; it resolves without storing or forwarding anything.
+- `close_popout({ label }) -> void` (main only) destroys a pop-out without re-docking it.
+  Rejects with `invalid_request` for a label that isn't `panel-*` and `not_found` for a window
+  that isn't open. `hbt://popout-closed` still fires.
+- `close_main_window() -> void` (main only) destroys the calling main window, after its close
+  handler has flushed the layout. Pop-outs close with it.
+- `layout_get({ key }) -> { value: unknown } | null` (main only); `null` when the key is missing.
+- `layout_set({ key, value }) -> void`, `layout_delete({ key }) -> boolean` (true if it
+  existed), `layout_keys() -> string[]` (all main only). The file is Rust's fixed
+  `<app_data_dir>/layouts.json` (plugin-store's pretty JSON format); every set, and every delete
+  that removed something, writes it before resolving and rejects with `internal` if that fails.
+  Keys must be `current`, `named:<name>` or `current.unreadable-<suffix>` and at most 64
+  characters, and a value at most 1 MiB as JSON; otherwise `invalid_request`.
+
+```ts
+interface PopoutSnapshot { state: unknown; seq: number } // seq: last applied update, 0 before any
+// Payload of `hbt://popout-closed` (last state) and `hbt://popout-updated`, sent to main only.
+interface PopoutStateEvent { label: string; state: unknown }
+```
 
 ## Local store cache (M2)
 `query` checks the DuckDB store (`<app_data_dir>/hbt.duckdb`) before any provider. A stored copy

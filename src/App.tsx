@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { getAllWindows, getCurrentWindow, Window } from "@tauri-apps/api/window";
+import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
 import { toHbtError } from "./lib/ipc";
 import type { HbtError } from "./lib/types";
 import { useCapabilities } from "./lib/useCapabilities";
@@ -20,8 +20,16 @@ import {
 } from "./workspace";
 import { createPopoutSession } from "./workspace";
 import { flushWithin } from "./workspace/layoutStore";
-import { getPopoutState, onPopoutClosed, onPopoutUpdated, popOutPanel } from "./workspace/popout";
+import {
+  closeMainWindow,
+  closePopout,
+  getPopoutState,
+  onPopoutClosed,
+  onPopoutUpdated,
+  popOutPanel,
+} from "./workspace/popout";
 import { POPOUT_LABEL_PREFIX, type ExistingPopout } from "./workspace/popoutSession";
+import { applyLayout } from "./workspace/workspaceApi";
 import "./App.css";
 
 type LayoutLoad = { status: "loading" } | { status: "ready"; layout: LayoutFile | null };
@@ -31,12 +39,6 @@ const CLOSE_FLUSH_TIMEOUT_MS = 1500;
 
 function titleOf(panelId: string): string {
   return panels.get(panelId)?.title ?? panelId;
-}
-
-// destroy() rather than close(): the session has already decided, so nothing should intercept it.
-async function closePopoutWindow(label: string): Promise<void> {
-  const win = await Window.getByLabel(label);
-  if (win) await win.destroy();
 }
 
 /** Pop-out windows still open from before this page loaded (the main webview reloaded). */
@@ -68,7 +70,7 @@ function App() {
   const [session] = useState(() =>
     createPopoutSession({
       open: popOutPanel,
-      close: closePopoutWindow,
+      close: closePopout,
       titleOf,
       onChange: setPopouts,
       onError: report,
@@ -145,7 +147,8 @@ function App() {
             console.error("Layout save on close failed:", e);
           }
           try {
-            await getCurrentWindow().destroy();
+            // Through Rust: no webview holds the window destroy permission.
+            await closeMainWindow();
           } catch (e) {
             // Stop intercepting so the next close goes through natively instead of trapping the user.
             stopListening();
@@ -239,7 +242,7 @@ function App() {
             getCurrent={() => requireApi().toJSON()}
             onLoad={(layout) => {
               // Applied first: if it throws, the menu shows why and the old pop-outs stay put.
-              requireApi().fromJSON(layout);
+              applyLayout(requireApi(), layout, autosaver);
               void session.reset().then(() => session.restore(layout.popouts));
             }}
             onReset={() => {

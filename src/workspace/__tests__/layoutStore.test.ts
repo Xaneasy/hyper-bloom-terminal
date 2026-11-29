@@ -288,6 +288,91 @@ describe("createAutosaver", () => {
     expect(onError.mock.calls[0][0]).toBeInstanceOf(Error);
     expect(onError.mock.calls[0][0].message).toBe("disk full");
   });
+
+  /** A real layout store whose disk write (`save`) waits until the test releases it. */
+  function deferredDisk() {
+    const memory = createMemoryLayoutBackend();
+    const releases: (() => void)[] = [];
+    const backend: LayoutBackend = {
+      ...memory,
+      save: () => new Promise<void>((resolve) => releases.push(resolve)),
+    };
+    const release = () => releases.shift()?.();
+    return { store: createLayoutStore(backend), memory, releases, release };
+  }
+
+  it("flush waits for a timer save that is still writing", async () => {
+    const { store, releases, release } = deferredDisk();
+    const saver = createAutosaver(store, 100);
+    saver.schedule(withSymbol("MSFT"));
+    await vi.advanceTimersByTimeAsync(100);
+    // `set` has gone through; `save` has not.
+    expect(releases).toHaveLength(1);
+
+    let done = false;
+    const flushed = saver.flush().then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(false);
+    release();
+    await flushed;
+    expect(done).toBe(true);
+  });
+
+  it("flushWithin at close doesn't report success before the in-flight save lands", async () => {
+    const { store, release } = deferredDisk();
+    const saver = createAutosaver(store, 100);
+    saver.schedule(withSymbol("MSFT"));
+    await vi.advanceTimersByTimeAsync(100);
+
+    const result = flushWithin(saver, 1500);
+    await vi.advanceTimersByTimeAsync(500);
+    release();
+    await expect(result).resolves.toBe(true);
+
+    const stuck = deferredDisk();
+    const stuckSaver = createAutosaver(stuck.store, 100);
+    stuckSaver.schedule(withSymbol("MSFT"));
+    await vi.advanceTimersByTimeAsync(100);
+    const timedOut = flushWithin(stuckSaver, 1500);
+    await vi.advanceTimersByTimeAsync(1500);
+    await expect(timedOut).resolves.toBe(false);
+  });
+
+  it("runs saves one at a time so the newest layout is written last", async () => {
+    const { store, memory, releases, release } = deferredDisk();
+    const saver = createAutosaver(store, 100);
+    saver.schedule(withSymbol("AAPL"));
+    await vi.advanceTimersByTimeAsync(100);
+    saver.schedule(withSymbol("MSFT"));
+    const flushed = saver.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    // The second save hasn't started its write while the first is still on disk.
+    expect(releases).toHaveLength(1);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releases).toHaveLength(1);
+    release();
+    await flushed;
+    expect(await memory.get("current")).toEqual(withSymbol("MSFT"));
+  });
+
+  it("flush rejects when the in-flight save it waits on fails", async () => {
+    let fail: (e: Error) => void = () => {};
+    const onError = vi.fn();
+    const saver = createAutosaver(
+      { saveCurrent: () => new Promise<void>((_, reject) => (fail = reject)) },
+      100,
+      onError,
+    );
+    saver.schedule(quoteLayout());
+    await vi.advanceTimersByTimeAsync(100);
+    const flushed = saver.flush();
+    fail(new Error("disk full"));
+    await expect(flushed).rejects.toThrow("disk full");
+    await vi.advanceTimersByTimeAsync(0);
+    // The timer's own save still reports it too; it has no other caller.
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("flushWithin", () => {

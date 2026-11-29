@@ -1,11 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window and pop-out panel windows",
+  "description": "Capability for the main window and pop-out panel windows. No store or window-destroy permission: layouts and closing windows go through app commands that check the calling window.",
   "windows": ["main", "panel-*"],
   "permissions": [
     "core:default",
-    "opener:default",
-    "store:default"
+    "opener:default"
   ]
 }

@@ -2,6 +2,7 @@ import type { AddPanelPositionOptions, DockviewApi, IDockviewPanel } from "dockv
 import type { PanelRegistry } from "../panels";
 import { errorWithCause } from "./errors";
 import { LAYOUT_VERSION, PANEL_COMPONENT, type LayoutFile, type PopoutEntry } from "./layoutSchema";
+import type { Autosaver } from "./layoutStore";
 import { toPanelParams } from "./renderers";
 import type { AddPanelOptions, PanelState, WorkspaceApi, WorkspacePanelParams } from "./types";
 
@@ -90,14 +91,66 @@ export function createWorkspaceApi(
     },
 
     fromJSON(layout) {
+      // dockview clears itself before it parses, so a rejected layout would otherwise leave
+      // the user's working layout gone from the screen (and from the next autosave).
+      const previous = dv.toJSON();
       try {
         dv.fromJSON(layout.dockview);
       } catch (e) {
-        // A half-restored dock is worse than an empty one: clear it, then let the caller decide.
-        dv.clear();
-        const reason = e instanceof Error ? e.message : String(e);
-        throw errorWithCause(`Could not restore the layout: ${reason}`, e);
+        const reason = describe(e);
+        try {
+          dv.fromJSON(previous);
+        } catch (restoreError) {
+          // A half-restored dock is worse than an empty one: clear it, then let the caller decide.
+          dv.clear();
+          throw new LayoutApplyError(
+            `Could not restore the layout: ${reason}. The previous layout could not be put back either: ${describe(restoreError)}`,
+            false,
+            e,
+          );
+        }
+        throw new LayoutApplyError(`Could not restore the layout: ${reason}`, true, e);
       }
     },
   };
+}
+
+function describe(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** Thrown by `WorkspaceApi.fromJSON`. */
+export class LayoutApplyError extends Error {
+  /** True when the dock was put back as it was before the call; false when it was cleared. */
+  readonly previousKept: boolean;
+
+  constructor(message: string, previousKept: boolean, cause: unknown) {
+    super(message);
+    this.name = "LayoutApplyError";
+    this.previousKept = previousKept;
+    Object.defineProperty(this, "cause", { value: cause, writable: true, configurable: true });
+  }
+}
+
+/**
+ * Loads a layout over the working one (the layout menu's Load). If it can't be applied and
+ * the working layout couldn't be put back either, autosave is paused for good: the dock now
+ * shows an empty workspace that must not overwrite the last saved working layout. Rethrows so
+ * the caller can show why.
+ */
+export function applyLayout(
+  api: Pick<WorkspaceApi, "fromJSON">,
+  layout: LayoutFile,
+  autosaver: Pick<Autosaver, "pause">,
+): void {
+  try {
+    api.fromJSON(layout);
+  } catch (e) {
+    if (e instanceof LayoutApplyError && e.previousKept) throw e;
+    autosaver.pause();
+    throw errorWithCause(
+      `${describe(e)}. Autosave is off so the last saved layout is kept; restart the app to turn it back on.`,
+      e,
+    );
+  }
 }

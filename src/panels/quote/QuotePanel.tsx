@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Bubble, BubbleBody, ErrorState, PanelHeader } from "../../components";
+import type { HbtError } from "../../lib/types";
 import { useDataQuery, type UseDataQueryResult } from "../../lib/useDataQuery";
 import type { PanelProps } from "../registry";
-import { normalizeSymbol, quoteRequest, type QuoteParams } from "./params";
+import { quoteRequest, resolveSymbolDraft, type QuoteParams } from "./params";
 import { QuoteView } from "./QuoteView";
 import "./Quote.css";
 
@@ -11,6 +12,12 @@ const REFRESH_MS = 30_000;
 
 export function QuotePanel({ params, onParamsChange }: PanelProps<QuoteParams>) {
   const query = useDataQuery(quoteRequest(params), { refreshMs: REFRESH_MS });
+  // Tagged with the symbol it was raised against, so a change from outside (a link group)
+  // clears it along with the draft.
+  const [rejected, setRejected] = useState<{ symbol: string; error: HbtError } | null>(null);
+  const inputError = rejected?.symbol === params.symbol ? rejected.error : null;
+  const setInputError = (error: HbtError | null) =>
+    setRejected(error ? { symbol: params.symbol, error } : null);
 
   return (
     <Bubble aria-label={`Quote ${params.symbol}`}>
@@ -23,10 +30,12 @@ export function QuotePanel({ params, onParamsChange }: PanelProps<QuoteParams>) 
             key={params.symbol}
             symbol={params.symbol}
             onSubmit={(symbol) => onParamsChange({ ...params, symbol })}
+            onInputError={setInputError}
           />
         }
       />
       <BubbleBody>
+        {inputError && <ErrorState error={inputError} />}
         <QuoteBody symbol={params.symbol} query={query} />
       </BubbleBody>
     </Bubble>
@@ -81,9 +90,11 @@ export function QuoteBody({ symbol, query }: QuoteBodyProps) {
 interface SymbolInputProps {
   symbol: string;
   onSubmit: (symbol: string) => void;
+  /** Reports input Rust would reject, or null once it is cleared. */
+  onInputError: (error: HbtError | null) => void;
 }
 
-function SymbolInput({ symbol, onSubmit }: SymbolInputProps) {
+function SymbolInput({ symbol, onSubmit, onInputError }: SymbolInputProps) {
   const [draft, setDraft] = useState(symbol);
 
   return (
@@ -91,13 +102,10 @@ function SymbolInput({ symbol, onSubmit }: SymbolInputProps) {
       className="hbt-quote__symbol-form"
       onSubmit={(e) => {
         e.preventDefault();
-        const next = normalizeSymbol(draft);
-        if (next === null) {
-          setDraft(symbol);
-          return;
-        }
-        setDraft(next);
-        if (next !== symbol) onSubmit(next);
+        const result = resolveSymbolDraft(draft, symbol);
+        setDraft(result.draft);
+        onInputError(result.error);
+        if (result.submit !== null) onSubmit(result.submit);
       }}
     >
       <input
@@ -107,7 +115,10 @@ function SymbolInput({ symbol, onSubmit }: SymbolInputProps) {
         spellCheck={false}
         autoComplete="off"
         autoCapitalize="characters"
-        onChange={(e) => setDraft(e.currentTarget.value.toUpperCase())}
+        onChange={(e) => {
+          setDraft(e.currentTarget.value.toUpperCase());
+          onInputError(null);
+        }}
       />
     </form>
   );

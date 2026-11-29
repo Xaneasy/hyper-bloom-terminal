@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo } from "react";
 import { toHbtError } from "../lib/ipc";
 import type { HbtError } from "../lib/types";
 import type { AnyPanelDef } from "../panels";
+import { checkSymbol } from "../panels/quote/params";
 import {
   applyLinkedSymbol,
   setLinkSymbol,
@@ -12,6 +13,7 @@ import {
   useLinkStore,
   type LinkGroup,
   type LinkState,
+  type LinkSyncState,
 } from "../state/linkStore";
 
 type LinkableDef = Pick<AnyPanelDef, "linkable" | "defaultParams" | "parseParams">;
@@ -88,18 +90,60 @@ export function seedSymbolOnJoin(
   return symbolOf(params) ?? null;
 }
 
+/** What the group looked like before an optimistic change, to undo it if Rust says no. */
+export interface LocalLinkChange {
+  group: LinkGroup;
+  /** The symbol applied optimistically. */
+  symbol: string;
+  previous: string | undefined;
+  previousSeq: number | undefined;
+}
+
+/**
+ * Groups after undoing a rejected optimistic change, or `state.groups` itself when the undo
+ * would clobber something newer: a sequenced change from Rust (the seq moved) or a later local
+ * change in this window (the symbol is no longer the one that was applied).
+ */
+export function rollbackLocalSymbol(state: LinkSyncState, change: LocalLinkChange): LinkState {
+  const { group, symbol, previous, previousSeq } = change;
+  if (state.seqs[group] !== previousSeq || state.groups[group] !== symbol) return state.groups;
+  if (previous !== undefined) return { ...state.groups, [group]: previous };
+  const groups = { ...state.groups };
+  delete groups[group];
+  return groups;
+}
+
 /**
  * Applies the change locally first, then asks Rust to broadcast it. Without the local apply
  * the panel would briefly re-render on the group's old symbol (and refetch it) while the
- * command is in flight. Rust's normalized answer replaces it when it arrives.
+ * command is in flight. Rust's normalized answer replaces it when it arrives; a rejection
+ * restores the previous symbol so this window doesn't drift from the others.
+ *
+ * Symbols Rust would reject are reported without touching the group at all.
  */
 export function broadcastLinkSymbol(
   group: LinkGroup,
   symbol: string,
   onError: (error: HbtError) => void,
+  send: (group: LinkGroup, symbol: string) => Promise<unknown> = setLinkSymbol,
 ): void {
-  useLinkStore.getState().applyLocal(group, symbol);
-  setLinkSymbol(group, symbol).catch((err: unknown) => onError(toHbtError(err)));
+  const check = checkSymbol(symbol);
+  if (!check.ok) {
+    onError(check.error);
+    return;
+  }
+  const before = useLinkStore.getState();
+  const change: LocalLinkChange = {
+    group,
+    symbol: check.symbol,
+    previous: before.groups[group],
+    previousSeq: before.seqs[group],
+  };
+  before.applyLocal(group, check.symbol);
+  send(group, check.symbol).catch((err: unknown) => {
+    useLinkStore.setState((s) => ({ groups: rollbackLocalSymbol(s, change) }));
+    onError(toHbtError(err));
+  });
 }
 
 /** Chip handler: seeds an unset group with the panel's ticker, then reports the new group. */
@@ -159,9 +203,20 @@ export function useLinkedPanel({
 
   const onParamsChange = useCallback(
     (next: unknown) => {
-      onPanelParamsChange(next);
       const symbol = symbolToBroadcast(follows, params, next);
-      if (symbol && linkGroup) broadcastLinkSymbol(linkGroup, symbol, onLinkError);
+      if (symbol && linkGroup) {
+        // Rejected before persisting too, or the autosaved layout would keep a symbol the
+        // group never took.
+        const check = checkSymbol(symbol);
+        if (!check.ok) {
+          onLinkError(check.error);
+          return;
+        }
+        onPanelParamsChange(next);
+        broadcastLinkSymbol(linkGroup, check.symbol, onLinkError);
+        return;
+      }
+      onPanelParamsChange(next);
     },
     [onPanelParamsChange, follows, params, linkGroup, onLinkError],
   );

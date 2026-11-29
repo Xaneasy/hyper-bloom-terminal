@@ -67,19 +67,60 @@ export function popOutPanel(entry: PopoutEntry, title: string = entry.panelId): 
   return call<string>("open_panel_window", { stateJson: JSON.stringify(entry), title });
 }
 
-/** The pop-out's state, fetched once at boot. Rejects if the window is unknown or the state is corrupt. */
-export async function getPopoutState(label: string): Promise<PopoutEntry> {
-  const raw = await call<unknown>("get_popout_state", { label });
-  const entry = parsePopoutEntry(raw);
-  if (!entry) {
-    throw toHbtError(new Error(`Pop-out ${label} has no usable panel state`));
-  }
-  return entry;
+/** A pop-out's state plus the `seq` of the last update Rust applied (0 before any). */
+export interface PopoutSnapshot {
+  entry: PopoutEntry;
+  seq: number;
 }
 
-/** Pushes a param or link change from the pop-out; Rust forwards it to main as `hbt://popout-updated`. */
-export function updatePopoutState(label: string, entry: PopoutEntry): Promise<void> {
-  return call<void>("update_popout_state", { label, stateJson: JSON.stringify(entry) });
+/** Validates `get_popout_state`'s `{ state, seq }`; null when unusable. */
+export function parsePopoutSnapshot(raw: unknown): PopoutSnapshot | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { state, seq } = raw as Record<string, unknown>;
+  const entry = parsePopoutEntry(state);
+  if (!entry || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0) return null;
+  return { entry, seq };
+}
+
+/** Rejects if the window is unknown or its state is corrupt. */
+export async function getPopoutSnapshot(label: string): Promise<PopoutSnapshot> {
+  const raw = await call<unknown>("get_popout_state", { label });
+  const snapshot = parsePopoutSnapshot(raw);
+  if (!snapshot) {
+    throw toHbtError(new Error(`Pop-out ${label} has no usable panel state`));
+  }
+  return snapshot;
+}
+
+/** The pop-out's state. Rejects if the window is unknown or the state is corrupt. */
+export async function getPopoutState(label: string): Promise<PopoutEntry> {
+  return (await getPopoutSnapshot(label)).entry;
+}
+
+/**
+ * Pushes a param or link change from the pop-out; Rust forwards it to main as
+ * `hbt://popout-updated`. `seq` must increase with every call from the window: updates aren't
+ * awaited one by one, and Rust drops any that arrives after a newer one.
+ */
+export function updatePopoutState(label: string, entry: PopoutEntry, seq: number): Promise<void> {
+  return call<void>("update_popout_state", { label, seq, stateJson: JSON.stringify(entry) });
+}
+
+/**
+ * Main only: closes a pop-out without re-docking it. A window that is already gone counts as
+ * closed, since that is the outcome the caller wants.
+ */
+export async function closePopout(label: string): Promise<void> {
+  try {
+    await call<void>("close_popout", { label });
+  } catch (e) {
+    if (toHbtError(e).kind !== "not_found") throw e;
+  }
+}
+
+/** Main only: finishes closing the main window once its close handler is done. */
+export function closeMainWindow(): Promise<void> {
+  return call<void>("close_main_window");
 }
 
 function onPopoutEvent(event: string, cb: (e: PopoutStateEvent) => void): Promise<UnlistenFn> {

@@ -9,7 +9,7 @@ import { useCapabilities } from "./lib/useCapabilities";
 import { PanelHost, panels, type AnyPanelDef } from "./panels";
 import { initLinkSync, type LinkGroup } from "./state/linkStore";
 import { changeLinkGroup, useLinkedPanel } from "./workspace/linkedPanel";
-import { getPopoutState, updatePopoutState, type PopoutEntry } from "./workspace/popout";
+import { getPopoutSnapshot, updatePopoutState, type PopoutEntry } from "./workspace/popout";
 import "./App.css";
 
 type Load =
@@ -48,14 +48,18 @@ export default function PopoutRoot({ id }: { id: string }) {
   // The latest entry, so back-to-back commits (a link change, then the write-back of the
   // group's symbol) each build on the previous one instead of a stale render's copy.
   const entryRef = useRef<PopoutEntry | null>(null);
+  // Numbers this window's updates so Rust can drop one that lands after a newer one. Starts
+  // from Rust's last applied seq, so it keeps increasing across a webview reload.
+  const seqRef = useRef(0);
 
   useEffect(() => {
     if (!id) return;
     let active = true;
-    getPopoutState(id).then(
-      (entry) => {
+    getPopoutSnapshot(id).then(
+      ({ entry, seq }) => {
         if (!active) return;
         entryRef.current = entry;
+        seqRef.current = seq;
         setLoad({ status: "ok", entry });
       },
       (error: HbtError) => {
@@ -92,7 +96,10 @@ export default function PopoutRoot({ id }: { id: string }) {
       const next = { ...current, ...patch };
       entryRef.current = next;
       setLoad({ status: "ok", entry: next });
-      updatePopoutState(id, next).catch((err: unknown) => setSyncError(toHbtError(err)));
+      seqRef.current += 1;
+      updatePopoutState(id, next, seqRef.current).catch((err: unknown) =>
+        setSyncError(toHbtError(err)),
+      );
     },
     [id],
   );

@@ -8,8 +8,8 @@ import {
   ProvenanceBadge,
 } from "../../components";
 import { useDataQuery, type UseDataQueryResult } from "../../lib/useDataQuery";
-import type { Interval, RangeKey } from "../../lib/types";
-import { normalizeSymbol } from "../quote/params";
+import type { HbtError, Interval, RangeKey } from "../../lib/types";
+import { normalizeSymbol, resolveSymbolDraft } from "../quote/params";
 import type { PanelProps } from "../registry";
 import { chartViewKey } from "./chartData";
 import { ChartView } from "./ChartView";
@@ -74,6 +74,12 @@ export function ChartPanel({ params, onParamsChange }: PanelProps<ChartParams>) 
   const query = useDataQuery(chartRequest(params), {
     refreshMs: isIntraday(params.interval) ? INTRADAY_REFRESH_MS : undefined,
   });
+  // Tagged with the symbol it was raised against, so a change from outside (a link group)
+  // clears it along with the draft.
+  const [rejected, setRejected] = useState<{ symbol: string; error: HbtError } | null>(null);
+  const inputError = rejected?.symbol === params.symbol ? rejected.error : null;
+  const setInputError = (error: HbtError | null) =>
+    setRejected(error ? { symbol: params.symbol, error } : null);
 
   return (
     <Bubble aria-label={`Chart ${params.symbol}`}>
@@ -86,11 +92,13 @@ export function ChartPanel({ params, onParamsChange }: PanelProps<ChartParams>) 
             key={params.symbol}
             symbol={params.symbol}
             onSubmit={(symbol) => onParamsChange({ ...params, symbol })}
+            onInputError={setInputError}
           />
         }
       />
       <ChartToolbar params={params} onParamsChange={onParamsChange} />
       <BubbleBody className="hbt-chart__body">
+        {inputError && <ErrorState error={inputError} />}
         <ChartBody params={params} query={query} />
       </BubbleBody>
     </Bubble>
@@ -243,10 +251,12 @@ function ChartToolbar({ params, onParamsChange }: PanelProps<ChartParams>) {
 interface SymbolInputProps {
   symbol: string;
   onSubmit: (symbol: string) => void;
+  /** Reports input Rust would reject, or null once it is cleared. */
+  onInputError: (error: HbtError | null) => void;
 }
 
 // Mirrors the Quote panel's input; a shared component is a candidate refactor once a third panel needs it.
-function SymbolInput({ symbol, onSubmit }: SymbolInputProps) {
+function SymbolInput({ symbol, onSubmit, onInputError }: SymbolInputProps) {
   const [draft, setDraft] = useState(symbol);
 
   return (
@@ -254,13 +264,10 @@ function SymbolInput({ symbol, onSubmit }: SymbolInputProps) {
       className="hbt-chart__symbol-form"
       onSubmit={(e) => {
         e.preventDefault();
-        const next = normalizeSymbol(draft);
-        if (next === null) {
-          setDraft(symbol);
-          return;
-        }
-        setDraft(next);
-        if (next !== symbol) onSubmit(next);
+        const result = resolveSymbolDraft(draft, symbol);
+        setDraft(result.draft);
+        onInputError(result.error);
+        if (result.submit !== null) onSubmit(result.submit);
       }}
     >
       <input
@@ -270,7 +277,10 @@ function SymbolInput({ symbol, onSubmit }: SymbolInputProps) {
         spellCheck={false}
         autoComplete="off"
         autoCapitalize="characters"
-        onChange={(e) => setDraft(e.currentTarget.value.toUpperCase())}
+        onChange={(e) => {
+          setDraft(e.currentTarget.value.toUpperCase());
+          onInputError(null);
+        }}
       />
     </form>
   );

@@ -276,12 +276,24 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - M1 review r2: bare-429 counter is per request, not per streak (by design); add a test pinning it. "after 1 attempts" plural nit.
 - M1 review r2: the last hourly bar of a historical session is dated 30 min past the 16:00 close (open + 60m).
   Fix with exchange session hours (`currentTradingPeriod`) in M5 Yahoo hardening.
+- M2 review r1 (Medium, design): bars rows are shared per symbol+interval and a hit needs every row to carry
+  the entry's exact provenance, so overlapping ranges (AAPL 1d 6mo vs 1y, or flipping ranges) invalidate each
+  other and the cache-hit badge only shows for exact repeats. Recommendation: serve a hit when every row's
+  fetched_at is within the entry's TTL (per-row freshness) instead of an exact match; decide in M10 T10.3.
+- M2 review r1 fix: export rejects with "could not save it" when an overlapping request replaced the entry's
+  rows between the query and the export (ms window). Kept: exporting those rows would not match the panel.
+- M2 review r1 (done-when gap): no UI calls `export_data` until T4.5 PanelMenu; in M2 export is only reachable
+  from devtools. Covered by command/store tests.
 - In-app scripting / backtest panel — biggest effort, quants already do this in Python via the SDK.
 
 ## Log
 - 2026-11-29 M2 review: found ~2k lines of uncommitted review fixes + not_found fall-through from an unlogged
   run; check.sh green (421 vitest, 183 cargo) → committed 7268509, 59cb3ec. Fresh M2 review (round 1) running
   over bdc29c0..59cb3ec.
+- 2026-11-29 M2 review r1: FIX FIRST. Critical: `core:window:allow-destroy` not granted (quitting needs two
+  clicks, old pop-outs don't close on layout load). High: `store:default` lets any webview read/write any path.
+  Medium: failed layout load wipes autosave; optimistic link not rolled back; export may serve stale entry.
+  Low: pop-out state update race, flush in-flight race, unused JS dialog package. Two coders fixing in parallel.
 - 2026-11-29 Recovery: iCloud evicted the Desktop copy (38 GB of build output filled the disk; a stray
   src-tauri/target came from cargo run at the repo root). Repo re-cloned to ~/Developer/hyper-bloom-terminal
   (symlinked from claude-dev/projects). The unpushed M2 review findings and the partial fixes from 3 fix agents

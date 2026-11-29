@@ -51,11 +51,17 @@ pub fn run() {
             commands::data::query,
             commands::data::list_capabilities,
             commands::export::export_data,
+            commands::layout::layout_get,
+            commands::layout::layout_set,
+            commands::layout::layout_delete,
+            commands::layout::layout_keys,
             windows::link::set_link_symbol,
             windows::link::get_link_state,
             windows::popout::open_panel_window,
             windows::popout::get_popout_state,
             windows::popout::update_popout_state,
+            windows::popout::close_popout,
+            windows::popout::close_main_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,5 +1,86 @@
-import { describe, it, expect } from "vitest";
-import { parseBootMode, parsePopoutEntry, parsePopoutStateEvent } from "../popout";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  closeMainWindow,
+  closePopout,
+  getPopoutState,
+  parseBootMode,
+  parsePopoutEntry,
+  parsePopoutSnapshot,
+  parsePopoutStateEvent,
+  updatePopoutState,
+} from "../popout";
+
+vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
+  invoke: vi.fn(),
+}));
+
+const invokeMock = vi.mocked(invoke);
+
+const entry = { instanceId: "i1", panelId: "quote", panelParams: {}, linkGroup: null };
+
+describe("parsePopoutSnapshot", () => {
+  it("accepts Rust's { state, seq }", () => {
+    expect(parsePopoutSnapshot({ state: entry, seq: 3 })).toEqual({ entry, seq: 3 });
+    expect(parsePopoutSnapshot({ state: entry, seq: 0 })).toEqual({ entry, seq: 0 });
+  });
+
+  it.each([
+    null,
+    entry,
+    { state: entry },
+    { state: entry, seq: -1 },
+    { state: entry, seq: 1.5 },
+    { state: entry, seq: "1" },
+    { state: { panelId: "quote" }, seq: 1 },
+  ])("rejects %j", (raw) => {
+    expect(parsePopoutSnapshot(raw)).toBeNull();
+  });
+});
+
+describe("window commands", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+  });
+
+  it("reads the entry out of the snapshot for main", async () => {
+    invokeMock.mockResolvedValue({ state: entry, seq: 7 });
+    await expect(getPopoutState("panel-1")).resolves.toEqual(entry);
+    expect(invokeMock).toHaveBeenCalledWith("get_popout_state", { label: "panel-1" });
+  });
+
+  it("sends the seq with every update", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    await updatePopoutState("panel-1", entry, 4);
+    expect(invokeMock).toHaveBeenCalledWith("update_popout_state", {
+      label: "panel-1",
+      seq: 4,
+      stateJson: JSON.stringify(entry),
+    });
+  });
+
+  it("closes pop-outs and main through Rust", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    await closePopout("panel-1");
+    await closeMainWindow();
+    expect(invokeMock.mock.calls).toEqual([
+      ["close_popout", { label: "panel-1" }],
+      ["close_main_window", undefined],
+    ]);
+  });
+
+  it("treats a pop-out that is already gone as closed", async () => {
+    invokeMock.mockRejectedValue({ kind: "not_found", message: "gone", retryable: false });
+    await expect(closePopout("panel-1")).resolves.toBeUndefined();
+  });
+
+  it("rejects other close failures", async () => {
+    const refused = { kind: "invalid_request", message: "only main", retryable: false };
+    invokeMock.mockRejectedValue(refused);
+    await expect(closePopout("panel-1")).rejects.toEqual(refused);
+  });
+});
 
 describe("parseBootMode", () => {
   it.each([

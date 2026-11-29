@@ -1,8 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AddPanelOptions as DockviewAddPanelOptions } from "dockview";
 import { createPanelRegistry, type PanelDef } from "../../panels";
-import type { PopoutEntry } from "../layoutSchema";
-import { createWorkspaceApi, type DockviewLike } from "../workspaceApi";
+import type { LayoutFile, PopoutEntry } from "../layoutSchema";
+import { createAutosaver, createLayoutStore, createMemoryLayoutBackend } from "../layoutStore";
+import {
+  applyLayout,
+  createWorkspaceApi,
+  LayoutApplyError,
+  type DockviewLike,
+} from "../workspaceApi";
 import { quoteLayout } from "./fixtures";
 
 const dummy: PanelDef<{ symbol: string }> = {
@@ -160,7 +166,119 @@ describe("createWorkspaceApi", () => {
       api.fromJSON(quoteLayout());
     } catch (e) {
       expect((e as { cause?: unknown }).cause).toBe(original);
+      expect(e).toBeInstanceOf(LayoutApplyError);
+      expect((e as LayoutApplyError).previousKept).toBe(false);
+      expect((e as Error).message).toContain("could not be put back either");
     }
-    expect.assertions(3);
+    expect.assertions(6);
+  });
+
+  it("puts the previous dock back when dockview rejects a layout", () => {
+    const { api, fake } = setup();
+    const previous = { grid: "previous" };
+    fake.toJSON.mockReturnValue(previous as unknown as ReturnType<typeof fake.toJSON>);
+    const original = new Error("bad grid");
+    fake.fromJSON.mockImplementationOnce(() => {
+      throw original;
+    });
+    let thrown: unknown;
+    try {
+      api.fromJSON(quoteLayout());
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(LayoutApplyError);
+    expect((thrown as LayoutApplyError).previousKept).toBe(true);
+    expect((thrown as LayoutApplyError).message).toBe("Could not restore the layout: bad grid");
+    expect((thrown as { cause?: unknown }).cause).toBe(original);
+    expect(fake.fromJSON.mock.calls).toEqual([[quoteLayout().dockview], [previous]]);
+    expect(fake.clear).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A dockview that behaves like the real one where it matters here: fromJSON clears first and
+ * fires a layout change for the clear, before it finds out the layout is bad.
+ */
+function clearingDockview(initial: string[]) {
+  let panels = initial.map((id) => ({ id, params: undefined }));
+  const listeners: (() => void)[] = [];
+  const changed = () => listeners.forEach((l) => l());
+  const dv = {
+    get panels() {
+      return panels;
+    },
+    addPanel: vi.fn(),
+    getPanel: (id: string) => panels.find((p) => p.id === id),
+    removePanel: vi.fn(),
+    clear: () => {
+      panels = [];
+      changed();
+    },
+    toJSON: () => ({ ids: panels.map((p) => p.id) }),
+    fromJSON: (data: { ids?: unknown }) => {
+      panels = [];
+      changed();
+      if (!Array.isArray(data.ids)) throw new Error("bad grid");
+      panels = (data.ids as string[]).map((id) => ({ id, params: undefined }));
+      changed();
+    },
+  };
+  return {
+    dv: dv as unknown as DockviewLike,
+    onChange: (l: () => void) => listeners.push(l),
+  };
+}
+
+describe("applyLayout", () => {
+  const working: string[] = ["quote-1", "chart-1"];
+  const bad = { ...quoteLayout(), dockview: { nope: true } } as unknown as LayoutFile;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function scenario(dockview: ReturnType<typeof clearingDockview>) {
+    vi.useFakeTimers();
+    const backend = createMemoryLayoutBackend();
+    const store = createLayoutStore(backend);
+    const saver = createAutosaver(store, 100);
+    const api = createWorkspaceApi(dockview.dv, () => [], createPanelRegistry());
+    dockview.onChange(() => saver.schedule(api.toJSON()));
+    let error: unknown;
+    try {
+      applyLayout(api, bad, saver);
+    } catch (e) {
+      error = e;
+    }
+    await vi.advanceTimersByTimeAsync(500);
+    return { error, api, saved: await backend.get("current") };
+  }
+
+  it("keeps the working layout on screen and in the autosave when a layout can't be applied", async () => {
+    const { error, api, saved } = await scenario(clearingDockview(working));
+    expect((error as Error).message).toBe("Could not restore the layout: bad grid");
+    expect(api.toJSON().dockview).toEqual({ ids: working });
+    // Before the fix the clear inside fromJSON was what got autosaved: an empty dock.
+    expect(saved).toEqual({ version: 1, dockview: { ids: working }, popouts: [] });
+  });
+
+  it("turns autosave off when the working layout can't be put back either", async () => {
+    const dockview = clearingDockview(working);
+    // The snapshot taken before the load is itself unloadable.
+    (dockview.dv as { toJSON: () => unknown }).toJSON = () => ({});
+    const { error, saved } = await scenario(dockview);
+    expect((error as Error).message).toContain("Autosave is off");
+    expect((error as { cause?: unknown }).cause).toBeInstanceOf(LayoutApplyError);
+    // Nothing was written over the stored working layout.
+    expect(saved).toBeUndefined();
+  });
+
+  it("applies a good layout without touching autosave", () => {
+    const { fake, api } = setup();
+    const pause = vi.fn();
+    applyLayout(api, quoteLayout(), { pause });
+    expect(fake.fromJSON).toHaveBeenCalledWith(quoteLayout().dockview);
+    expect(pause).not.toHaveBeenCalled();
   });
 });
