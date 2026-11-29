@@ -168,6 +168,7 @@ fn filter_name(format: ExportFormat) -> &'static str {
 pub fn default_file_name(req: &DataRequest, format: ExportFormat) -> String {
     let stem = match req {
         DataRequest::Quote { symbol } => format!("{symbol}-quote"),
+        DataRequest::Quotes { .. } => "quotes".to_string(),
         DataRequest::Bars {
             symbol,
             interval,

@@ -181,10 +181,10 @@ fn move_aside(path: &Path) -> HbtResult<PathBuf> {
 
 /// Temp file in the same directory, then rename, so a crash mid-write leaves either the old
 /// file or the new one, never a truncated one.
-fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
         .parent()
-        .ok_or_else(|| io::Error::other("the layouts path has no parent directory"))?;
+        .ok_or_else(|| io::Error::other("the path has no parent directory"))?;
     fs::create_dir_all(dir)?;
     let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
     tmp_name.push(format!(".{}.tmp", std::process::id()));

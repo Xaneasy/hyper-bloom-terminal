@@ -35,6 +35,9 @@ impl Store {
     /// provenance columns included, to `path`. Returns the number of rows written.
     /// Timestamp columns are UTC. Errors with `NotFound` if `req` was never fetched.
     pub fn export(&self, req: &DataRequest, format: ExportFormat, path: &Path) -> HbtResult<u64> {
+        if matches!(req, DataRequest::Quotes { .. }) {
+            return Err(quotes_not_exportable());
+        }
         let target = sql_string_literal(path)?;
         let key = request_key(req);
 
@@ -51,6 +54,7 @@ impl Store {
         // and the only interpolated value is the path, escaped as a string literal.
         let tx = conn.transaction().map_err(db_err("begin export"))?;
         let rows = match req {
+            DataRequest::Quotes { .. } => return Err(quotes_not_exportable()),
             DataRequest::Quote { symbol } => {
                 tx.execute_batch(
                     "CREATE OR REPLACE TEMP TABLE hbt_export AS SELECT * FROM quotes WHERE false",
@@ -85,7 +89,7 @@ impl Store {
         };
 
         let order = match req {
-            DataRequest::Quote { .. } => "",
+            DataRequest::Quote { .. } | DataRequest::Quotes { .. } => "",
             DataRequest::Bars { .. } => " ORDER BY ts",
         };
         tx.execute_batch(&format!(
@@ -100,6 +104,13 @@ impl Store {
         u64::try_from(rows)
             .map_err(|_| HbtError::Internal(format!("store: export row count overflow: {rows}")))
     }
+}
+
+/// Batches have no stored rows of their own; each symbol is exported as its own quote.
+fn quotes_not_exportable() -> HbtError {
+    HbtError::InvalidRequest(
+        "export one symbol at a time: a quotes batch has no stored rows".into(),
+    )
 }
 
 /// Renders a path as a DuckDB single-quoted string literal. Inside one, the only special

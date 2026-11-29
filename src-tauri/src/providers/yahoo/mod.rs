@@ -86,6 +86,12 @@ impl Provider for YahooProvider {
         let (interval, params) = chart_query(&req, Utc::now())?;
         let data = self.fetch_chart(req.symbol(), interval, &params).await?;
         Ok(match req {
+            // chart_query above already rejected it.
+            DataRequest::Quotes { .. } => {
+                return Err(HbtError::InvalidRequest(
+                    "yahoo answers one symbol per request".into(),
+                ));
+            }
             DataRequest::Quote { .. } => DataResponse::Quote(Envelope::new(
                 data.quote,
                 Provenance::fetched_now(ID, data.as_of, data.delay),
@@ -238,6 +244,9 @@ pub fn chart_query(
     now: DateTime<Utc>,
 ) -> HbtResult<(Interval, Vec<(&'static str, String)>)> {
     match req {
+        DataRequest::Quotes { .. } => Err(HbtError::InvalidRequest(
+            "yahoo answers one symbol per request; DataService splits quotes batches".into(),
+        )),
         DataRequest::Quote { .. } => Ok((
             QUOTE_INTERVAL,
             vec![

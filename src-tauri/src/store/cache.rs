@@ -39,6 +39,8 @@ pub fn request_key(req: &DataRequest) -> String {
             };
             format!("bars {symbol} {interval} {span}")
         }
+        // Never stored as a unit (each symbol's quote is); defined so the key stays total.
+        DataRequest::Quotes { symbols } => format!("quotes {}", symbols.join(" ")),
     }
 }
 
@@ -52,7 +54,7 @@ pub fn request_key(req: &DataRequest) -> String {
 ///   bar reasonably current during market hours without refetching years of history.
 pub fn ttl_for(req: &DataRequest) -> Duration {
     match req {
-        DataRequest::Quote { .. } => Duration::seconds(15),
+        DataRequest::Quote { .. } | DataRequest::Quotes { .. } => Duration::seconds(15),
         DataRequest::Bars { interval, .. } => match interval {
             Interval::M1 | Interval::M5 => Duration::seconds(60),
             Interval::M15 | Interval::M30 | Interval::H1 => Duration::minutes(5),
@@ -400,6 +402,8 @@ fn build_response(
     entry: CacheEntry,
 ) -> HbtResult<Option<DataResponse>> {
     match req {
+        // Batches are not cached as a unit, so there is nothing to rebuild.
+        DataRequest::Quotes { .. } => Ok(None),
         DataRequest::Quote { symbol } => {
             let quote = load_quote(conn, symbol)?.ok_or_else(|| {
                 // put() writes the quote and its entry together, so this is an inconsistency.

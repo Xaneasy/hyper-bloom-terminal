@@ -114,6 +114,36 @@ The suggested file name is built from the request (`AAPL-bars-1d-6mo.csv`,
 `SPY-bars-1d-20260102-20260331.parquet`, `AAPL-quote.csv`), keeping only `[A-Za-z0-9._-]`. If the
 user types a name without an extension, the format's extension is added.
 
+### Quotes batch (M3)
+`query({ req: { kind: "quotes", symbols: string[] } })` resolves
+`{ kind: "quotes", data: { items: QuoteItem[] }, provenance }`.
+- Validation: 1..=50 symbols as sent; each trimmed and uppercased; duplicates dropped keeping the
+  first position. One invalid symbol rejects the whole request with `invalid_request`
+  ("symbols[i]: ...").
+- `items` has one entry per distinct symbol, in request order. Each is
+  `{ symbol, quote, provenance, error }`: on success `quote` and `provenance` are set and `error`
+  is `null`; on failure `quote` and `provenance` are `null` and `error` is
+  `{ kind, message, retryable }` (the `HbtError` wire shape). One failing symbol never fails the
+  batch. If every symbol fails, the call rejects with the first item's error instead.
+- Each symbol runs as a normal `quote` query (cache first, then providers), so a batch fills and
+  reads the per-symbol cache; the batch itself is not cached. `export_data` rejects a `quotes`
+  request with `invalid_request` (export one symbol at a time).
+- Envelope `provenance` summarizes the successful items so it never claims more than its stalest
+  member: `source` is the shared source or `"mixed"`; `fetched_at` the oldest; `as_of` the oldest
+  (null if any is null); `delay` the most delayed; `cache_hit` true only if all were.
+
+### Settings and keys (M3, main window for writes)
+- `key_status() -> KeyStatus[]`, `set_api_key({ name, value }) -> KeyStatus[]`,
+  `delete_api_key({ name }) -> KeyStatus[]` where
+  `KeyStatus = { name: "finnhub"|"fred"|"alpaca_key_id"|"alpaca_secret_key", label, help_url, present }`.
+  Values are only ever written (to the OS keychain); no command returns one. After a set or delete
+  Rust emits `hbt://capabilities-changed` (no payload) to every window.
+- `get_settings() -> { edgar_contact: string | null }`,
+  `update_settings({ patch: { edgar_contact?: string | null } }) -> Settings` (absent = unchanged,
+  `null` or `""` = clear; an invalid email rejects with `invalid_request`).
+- `list_plugins() -> PluginStatus[]` (`kind`, `state`, `provider_id`, `provider_name`, `purpose`,
+  `needs`), one per plug-in kind.
+
 ### Windows, pop-outs and layouts (M2)
 No webview holds the store-plugin or window `destroy` permission (`capabilities/default.json` is
 `core:default` + `opener:default`). Closing windows and reading or writing layouts go through

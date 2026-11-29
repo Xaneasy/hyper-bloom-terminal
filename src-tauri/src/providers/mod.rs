@@ -32,7 +32,7 @@ pub trait KeyPresence: Send + Sync {
     fn has_key(&self, key_name: &str) -> bool;
 }
 
-/// Reports every key as absent. Used until the keychain-backed store lands (M3).
+/// Reports every key as absent. For tests; the app uses the keychain-backed store.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoKeys;
 

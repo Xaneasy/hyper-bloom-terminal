@@ -3,15 +3,18 @@
 //! them, writing successes back to the store. Tauri commands (and, from M4, the local API) call
 //! only this.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 
 use chrono::{DateTime, Utc};
 
 use crate::error::{HbtError, HbtResult};
-use crate::model::{Capability, CapabilityStatus};
+use crate::model::{Capability, CapabilityStatus, Envelope, QuoteBatch, QuoteItem};
 use crate::net::HttpClient;
 use crate::providers::yahoo::YahooProvider;
-use crate::providers::{KeyPresence, NoKeys, ProviderRegistry};
+use crate::providers::{KeyPresence, ProviderRegistry};
 use crate::request::{DataRequest, DataResponse};
 use crate::store::Store;
 
@@ -80,13 +83,68 @@ impl DataService {
         req: DataRequest,
         now: DateTime<Utc>,
     ) -> HbtResult<DataResponse> {
-        let req = req.validate()?;
-        if let Some(hit) = self.read_store(&req, now).await {
+        match req.validate()? {
+            DataRequest::Quotes { symbols } => self.query_quotes(symbols, now).await,
+            single => self.query_one(&single, now).await,
+        }
+    }
+
+    /// One validated single-symbol request: store, then providers, then write-back.
+    async fn query_one(&self, req: &DataRequest, now: DateTime<Utc>) -> HbtResult<DataResponse> {
+        if let Some(hit) = self.read_store(req, now).await {
             return Ok(hit);
         }
-        let resp = self.fetch_from_providers(&req).await?;
-        self.write_store(&req, &resp).await;
+        let resp = self.fetch_from_providers(req).await?;
+        self.write_store(req, &resp).await;
         Ok(resp)
+    }
+
+    /// A batch is one `Quote` query per (already de-duplicated) symbol, all in flight together;
+    /// the HTTP client's per-host limiter is what actually paces the upstream calls. A failing
+    /// symbol becomes that item's error, never the batch's. Only when every symbol failed is
+    /// the first item's error returned as the call's error: it is then the same answer a single
+    /// `Quote` would give (e.g. `network` when offline), and there is no data to summarize.
+    async fn query_quotes(
+        &self,
+        symbols: Vec<String>,
+        now: DateTime<Utc>,
+    ) -> HbtResult<DataResponse> {
+        let futures: Vec<BoxFuture<'_, HbtResult<DataResponse>>> = symbols
+            .iter()
+            .map(|symbol| {
+                let req = DataRequest::Quote {
+                    symbol: symbol.clone(),
+                };
+                Box::pin(async move { self.query_one(&req, now).await }) as BoxFuture<'_, _>
+            })
+            .collect();
+        let results = join_all(futures).await;
+
+        let mut items = Vec::with_capacity(symbols.len());
+        let mut first_err = None;
+        for (symbol, result) in symbols.into_iter().zip(results) {
+            items.push(match result {
+                Ok(DataResponse::Quote(env)) => QuoteItem::ok(symbol, env.data, env.provenance),
+                Ok(other) => {
+                    let err = HbtError::Internal(format!(
+                        "a quote request for {symbol} was answered with {} data",
+                        other.capability().as_str()
+                    ));
+                    first_err.get_or_insert_with(|| err.clone());
+                    QuoteItem::failed(symbol, &err)
+                }
+                Err(err) => {
+                    first_err.get_or_insert_with(|| err.clone());
+                    QuoteItem::failed(symbol, &err)
+                }
+            });
+        }
+        let batch = QuoteBatch { items };
+        match batch.summary_provenance() {
+            Some(provenance) => Ok(DataResponse::Quotes(Envelope::new(batch, provenance))),
+            None => Err(first_err
+                .unwrap_or_else(|| HbtError::Internal("quotes batch produced no items".into()))),
+        }
     }
 
     /// The store's fresh copy of `req`, or `None` on a miss, without a store, or on any store
@@ -198,18 +256,51 @@ impl DataService {
     }
 }
 
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Polls every future on the current task until all finish, returning outputs in input order.
+/// Hand-rolled because `futures` is not a dependency; at most `MAX_BATCH_SYMBOLS` futures, so
+/// re-polling all of them on each wake is cheap.
+async fn join_all<T>(futures: Vec<BoxFuture<'_, T>>) -> Vec<T> {
+    let mut pending: Vec<Option<BoxFuture<'_, T>>> = futures.into_iter().map(Some).collect();
+    let mut done: Vec<Option<T>> = pending.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut all_done = true;
+        for (slot, out) in pending.iter_mut().zip(done.iter_mut()) {
+            if let Some(fut) = slot {
+                match fut.as_mut().poll(cx) {
+                    Poll::Ready(value) => {
+                        *out = Some(value);
+                        *slot = None;
+                    }
+                    Poll::Pending => all_done = false,
+                }
+            }
+        }
+        if all_done {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    done.into_iter().flatten().collect()
+}
+
 fn falls_through(err: &HbtError) -> bool {
     err.retryable() || matches!(err, HbtError::Parse(_))
 }
 
-/// The service the app runs with: Yahoo for quotes and bars, no keys until the keychain store
-/// lands (M3), and the local store when the app could open one.
-pub fn build_default_service(store: Option<Arc<Store>>) -> HbtResult<DataService> {
+/// The service the app runs with: Yahoo for quotes and bars, provider key gating from `keys`
+/// (the keychain store in the app), and the local store when the app could open one.
+pub fn build_default_service(
+    store: Option<Arc<Store>>,
+    keys: Arc<dyn KeyPresence>,
+) -> HbtResult<DataService> {
     let http = HttpClient::new(YahooProvider::http_config())?;
     let yahoo = YahooProvider::new(http, YahooProvider::DEFAULT_BASE_URL);
     let mut registry = ProviderRegistry::new();
     registry.register(Arc::new(yahoo), YAHOO_PRIORITY)?;
-    let keys = Arc::new(NoKeys);
     Ok(match store {
         Some(store) => DataService::with_store(registry, keys, store),
         None => DataService::new(registry, keys),
@@ -220,7 +311,7 @@ pub fn build_default_service(store: Option<Arc<Store>>) -> HbtResult<DataService
 mod tests {
     use super::*;
     use crate::model::{BarSeries, Delay, Envelope, Interval, Provenance, Quote, RangeKey, Span};
-    use crate::providers::Provider;
+    use crate::providers::{NoKeys, Provider};
     use crate::store::ttl_for;
     use async_trait::async_trait;
     use std::sync::Mutex;
@@ -229,6 +320,8 @@ mod tests {
     enum Behavior {
         Answer,
         Fail(HbtError),
+        /// Fails only for this symbol, answers the rest.
+        FailFor(&'static str, HbtError),
         WrongKind,
     }
 
@@ -261,6 +354,8 @@ mod tests {
             match &self.behavior {
                 Behavior::Answer => Ok(response(req.capability(), req.symbol(), self.id)),
                 Behavior::Fail(err) => Err(err.clone()),
+                Behavior::FailFor(symbol, err) if req.symbol() == *symbol => Err(err.clone()),
+                Behavior::FailFor(..) => Ok(response(req.capability(), req.symbol(), self.id)),
                 Behavior::WrongKind => {
                     let other = match req.capability() {
                         Capability::Quote => Capability::Bars,
@@ -701,6 +796,120 @@ mod tests {
         assert_eq!(calls(&log), ["only"]);
     }
 
+    fn quotes(symbols: &[&str]) -> DataRequest {
+        DataRequest::Quotes {
+            symbols: symbols.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn batch(resp: DataResponse) -> crate::model::QuoteBatch {
+        match resp {
+            DataResponse::Quotes(e) => e.data,
+            other => panic!("expected a quotes batch, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn quotes_batch_answers_every_symbol_in_request_order() {
+        let (svc, log) = Harness::new()
+            .with("only", 0, None, Behavior::Answer)
+            .service();
+        let resp = svc.query(quotes(&["msft", "AAPL", "spy"])).await.unwrap();
+        assert_eq!(resp.provenance().source, "only");
+        let items = batch(resp).items;
+        let symbols: Vec<_> = items.iter().map(|i| i.symbol.as_str()).collect();
+        assert_eq!(symbols, ["MSFT", "AAPL", "SPY"]);
+        for item in &items {
+            assert!(item.error.is_none());
+            assert_eq!(item.quote.as_ref().unwrap().symbol, item.symbol);
+            assert_eq!(item.provenance.as_ref().unwrap().source, "only");
+        }
+        assert_eq!(calls(&log).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn quotes_batch_dedupes_symbols() {
+        let (svc, log) = Harness::new()
+            .with("only", 0, None, Behavior::Answer)
+            .service();
+        let resp = svc
+            .query(quotes(&["aapl", "AAPL", " Aapl "]))
+            .await
+            .unwrap();
+        assert_eq!(batch(resp).items.len(), 1);
+        assert_eq!(calls(&log), ["only"]);
+    }
+
+    #[tokio::test]
+    async fn one_failing_symbol_does_not_fail_the_batch() {
+        let (svc, _) = Harness::new()
+            .with(
+                "only",
+                0,
+                None,
+                Behavior::FailFor("ZZZZ", HbtError::NotFound("no such symbol ZZZZ".into())),
+            )
+            .service();
+        let items = batch(svc.query(quotes(&["AAPL", "ZZZZ", "MSFT"])).await.unwrap()).items;
+        let symbols: Vec<_> = items.iter().map(|i| i.symbol.as_str()).collect();
+        assert_eq!(symbols, ["AAPL", "ZZZZ", "MSFT"]);
+        assert!(items[0].quote.is_some() && items[2].quote.is_some());
+        let bad = &items[1];
+        assert!(bad.quote.is_none() && bad.provenance.is_none());
+        assert_eq!(bad.error.as_ref().unwrap().kind, "not_found");
+    }
+
+    #[tokio::test]
+    async fn quotes_batch_where_everything_fails_returns_the_error() {
+        let (svc, _) = Harness::new()
+            .with(
+                "down",
+                0,
+                None,
+                Behavior::Fail(HbtError::Network("offline".into())),
+            )
+            .service();
+        let err = svc.query(quotes(&["AAPL", "MSFT"])).await.unwrap_err();
+        assert_eq!(err.kind(), "network");
+    }
+
+    #[tokio::test]
+    async fn quotes_batch_validates_before_any_provider() {
+        let (svc, log) = Harness::new()
+            .with("only", 0, None, Behavior::Answer)
+            .service();
+        assert_eq!(
+            svc.query(quotes(&[])).await.unwrap_err().kind(),
+            "invalid_request"
+        );
+        assert_eq!(
+            svc.query(quotes(&["AAPL", "A B"]))
+                .await
+                .unwrap_err()
+                .kind(),
+            "invalid_request"
+        );
+        assert!(calls(&log).is_empty());
+    }
+
+    #[tokio::test]
+    async fn quotes_batch_uses_and_fills_the_per_symbol_cache() {
+        let (svc, store, log) = Harness::new()
+            .with("only", 0, None, Behavior::Answer)
+            .service_with_store();
+        svc.query(quote("AAPL")).await.unwrap();
+        let resp = svc.query(quotes(&["AAPL", "MSFT"])).await.unwrap();
+        let items = batch(resp).items;
+        assert!(items[0].provenance.as_ref().unwrap().cache_hit);
+        assert!(!items[1].provenance.as_ref().unwrap().cache_hit);
+        assert_eq!(
+            calls(&log),
+            ["only", "only"],
+            "AAPL fetched once, MSFT once"
+        );
+        assert!(store.get_any(&quote("MSFT")).unwrap().is_some());
+    }
+
     #[test]
     fn store_accessor_reflects_construction() {
         let (plain, _) = Harness::new().service();
@@ -721,7 +930,7 @@ mod tests {
 
     #[test]
     fn default_service_registers_yahoo_for_quote_and_bars() {
-        let svc = build_default_service(None).unwrap();
+        let svc = build_default_service(None, Arc::new(NoKeys)).unwrap();
         let status = svc.capabilities();
         let caps: Vec<Capability> = status.iter().map(|s| s.capability).collect();
         assert_eq!(caps, [Capability::Quote, Capability::Bars]);
@@ -736,7 +945,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "network: calls the live Yahoo endpoint"]
     async fn live_service_quote_aapl() {
-        let svc = build_default_service(None).unwrap();
+        let svc = build_default_service(None, Arc::new(NoKeys)).unwrap();
         let resp = svc.query(quote("aapl")).await.unwrap();
         assert_eq!(resp.provenance().source, "yahoo");
         match resp {

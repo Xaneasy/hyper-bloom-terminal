@@ -4,11 +4,17 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HbtError, HbtResult};
-use crate::model::{BarSeries, Capability, Envelope, Interval, Provenance, Quote, Span};
+use crate::model::{
+    BarSeries, Capability, Envelope, Interval, Provenance, Quote, QuoteBatch, Span,
+};
 
 /// Longest symbol accepted; generous for things like "EURUSD=X" or option symbols, but bounded
 /// so junk input never reaches a provider URL.
 pub const MAX_SYMBOL_LEN: usize = 32;
+
+/// Most entries a `quotes` request may list (before de-duplication), so one call can't queue
+/// an unbounded number of upstream fetches.
+pub const MAX_BATCH_SYMBOLS: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -21,31 +27,48 @@ pub enum DataRequest {
         interval: Interval,
         span: Span,
     },
+    /// Several quotes at once. Never sent to providers: `DataService` answers it by running
+    /// one `Quote` request per symbol (see `DataService::query`).
+    Quotes {
+        symbols: Vec<String>,
+    },
 }
 
 impl DataRequest {
     pub fn capability(&self) -> Capability {
         match self {
-            DataRequest::Quote { .. } => Capability::Quote,
+            DataRequest::Quote { .. } | DataRequest::Quotes { .. } => Capability::Quote,
             DataRequest::Bars { .. } => Capability::Bars,
         }
     }
 
-    /// The symbol as stored. After `validate` it is trimmed and uppercase.
-    pub fn symbol(&self) -> &str {
+    /// Every symbol the request names, in order. After `validate` each is trimmed and
+    /// uppercase, and a `Quotes` list has no duplicates.
+    pub fn symbols(&self) -> &[String] {
         match self {
-            DataRequest::Quote { symbol } | DataRequest::Bars { symbol, .. } => symbol,
+            DataRequest::Quote { symbol } | DataRequest::Bars { symbol, .. } => {
+                std::slice::from_ref(symbol)
+            }
+            DataRequest::Quotes { symbols } => symbols,
         }
     }
 
-    /// Checks the request and returns it with the symbol normalized (trimmed, uppercase), so
-    /// providers and the cache all see one spelling per instrument.
+    /// The symbol of a single-symbol request, as stored (normalized after `validate`). For a
+    /// `Quotes` batch it is the first symbol, or `""` for an empty (unvalidated) one; code
+    /// that handles batches should use `symbols`.
+    pub fn symbol(&self) -> &str {
+        self.symbols().first().map_or("", String::as_str)
+    }
+
+    /// Checks the request and returns it with symbols normalized (trimmed, uppercase), so
+    /// providers and the cache all see one spelling per instrument. A `Quotes` list must have
+    /// 1..=`MAX_BATCH_SYMBOLS` entries, every one valid (one bad entry rejects the whole
+    /// request), and is de-duplicated after normalizing, keeping first occurrences in order.
     pub fn validate(mut self) -> HbtResult<Self> {
-        let normalized = normalize_symbol(self.symbol())?;
         match &mut self {
-            DataRequest::Quote { symbol } => *symbol = normalized,
+            DataRequest::Quote { symbol } => *symbol = normalize_symbol(symbol)?,
             DataRequest::Bars { symbol, span, .. } => {
-                *symbol = normalized;
+                *symbol = normalize_symbol(symbol)?;
                 if let Span::Between { start, end } = span
                     && start >= end
                 {
@@ -54,9 +77,34 @@ impl DataRequest {
                     )));
                 }
             }
+            DataRequest::Quotes { symbols } => *symbols = normalize_batch(symbols)?,
         }
         Ok(self)
     }
+}
+
+fn normalize_batch(raw: &[String]) -> HbtResult<Vec<String>> {
+    if raw.is_empty() {
+        return Err(HbtError::InvalidRequest(
+            "quotes needs at least one symbol".into(),
+        ));
+    }
+    if raw.len() > MAX_BATCH_SYMBOLS {
+        return Err(HbtError::InvalidRequest(format!(
+            "quotes takes at most {MAX_BATCH_SYMBOLS} symbols, got {}",
+            raw.len()
+        )));
+    }
+    let mut out: Vec<String> = Vec::with_capacity(raw.len());
+    for (i, sym) in raw.iter().enumerate() {
+        let normalized = normalize_symbol(sym)
+            .map_err(|err| HbtError::InvalidRequest(format!("symbols[{i}]: {}", err.message())))?;
+        // Linear scan: at most 50 short strings, and it keeps the first spelling's position.
+        if !out.contains(&normalized) {
+            out.push(normalized);
+        }
+    }
+    Ok(out)
 }
 
 fn normalize_symbol(raw: &str) -> HbtResult<String> {
@@ -83,12 +131,15 @@ fn normalize_symbol(raw: &str) -> HbtResult<String> {
 pub enum DataResponse {
     Quote(Envelope<Quote>),
     Bars(Envelope<BarSeries>),
+    /// Each item carries its own provenance; the envelope's is the summary from
+    /// `QuoteBatch::summary_provenance`.
+    Quotes(Envelope<QuoteBatch>),
 }
 
 impl DataResponse {
     pub fn capability(&self) -> Capability {
         match self {
-            DataResponse::Quote(_) => Capability::Quote,
+            DataResponse::Quote(_) | DataResponse::Quotes(_) => Capability::Quote,
             DataResponse::Bars(_) => Capability::Bars,
         }
     }
@@ -97,6 +148,7 @@ impl DataResponse {
         match self {
             DataResponse::Quote(e) => &e.provenance,
             DataResponse::Bars(e) => &e.provenance,
+            DataResponse::Quotes(e) => &e.provenance,
         }
     }
 
@@ -104,6 +156,7 @@ impl DataResponse {
         match self {
             DataResponse::Quote(e) => &mut e.provenance,
             DataResponse::Bars(e) => &mut e.provenance,
+            DataResponse::Quotes(e) => &mut e.provenance,
         }
     }
 }
@@ -328,6 +381,69 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    fn quotes_req(symbols: &[&str]) -> DataRequest {
+        DataRequest::Quotes {
+            symbols: symbols.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn quotes_request_shape() {
+        let req = quotes_req(&["AAPL", "MSFT"]);
+        let v = serde_json::to_value(&req).unwrap();
+        assert_eq!(v, json!({"kind": "quotes", "symbols": ["AAPL", "MSFT"]}));
+        assert_eq!(serde_json::from_value::<DataRequest>(v).unwrap(), req);
+        assert_eq!(req.capability(), Capability::Quote);
+        assert_eq!(req.symbols(), ["AAPL", "MSFT"]);
+        assert_eq!(req.symbol(), "AAPL");
+        assert_eq!(quotes_req(&[]).symbol(), "");
+    }
+
+    #[test]
+    fn quotes_validate_normalizes_and_dedupes_in_order() {
+        let req = quotes_req(&[" msft", "AAPL", "msft ", "aapl", "spy"])
+            .validate()
+            .unwrap();
+        assert_eq!(req.symbols(), ["MSFT", "AAPL", "SPY"]);
+    }
+
+    #[test]
+    fn quotes_validate_enforces_count_bounds() {
+        let err = quotes_req(&[]).validate().unwrap_err();
+        assert_eq!(err.kind(), "invalid_request");
+
+        let max: Vec<String> = (0..MAX_BATCH_SYMBOLS).map(|i| format!("S{i}")).collect();
+        let ok = DataRequest::Quotes { symbols: max }.validate().unwrap();
+        assert_eq!(ok.symbols().len(), MAX_BATCH_SYMBOLS);
+
+        // The cap counts entries as sent, duplicates included.
+        let over = DataRequest::Quotes {
+            symbols: vec!["AAPL".to_string(); MAX_BATCH_SYMBOLS + 1],
+        };
+        let err = over.validate().unwrap_err();
+        assert_eq!(err.kind(), "invalid_request");
+        assert!(err.message().contains("at most 50"), "{err}");
+    }
+
+    #[test]
+    fn quotes_validate_rejects_the_whole_batch_for_one_bad_symbol() {
+        let err = quotes_req(&["AAPL", "AA PL"]).validate().unwrap_err();
+        assert_eq!(err.kind(), "invalid_request");
+        assert!(err.message().starts_with("symbols[1]:"), "{err}");
+    }
+
+    #[test]
+    fn quotes_response_shape_is_flat() {
+        let resp = DataResponse::Quotes(Envelope::new(QuoteBatch { items: vec![] }, provenance()));
+        let v = serde_json::to_value(&resp).unwrap();
+        assert_eq!(
+            v,
+            json!({"kind": "quotes", "data": {"items": []}, "provenance": provenance_json()})
+        );
+        assert_eq!(resp.capability(), Capability::Quote);
+        assert_eq!(serde_json::from_value::<DataResponse>(v).unwrap(), resp);
     }
 
     #[test]

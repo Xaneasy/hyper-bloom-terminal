@@ -2,9 +2,12 @@ pub mod commands;
 pub mod error;
 pub mod model;
 pub mod net;
+pub mod plugins;
 pub mod providers;
 pub mod request;
+pub mod secrets;
 pub mod service;
+pub mod settings;
 pub mod store;
 pub mod windows;
 
@@ -27,11 +30,19 @@ pub fn run() {
         .manage(windows::LinkHub::new())
         .manage(windows::PopoutRegistry::new())
         .manage(commands::layout::LayoutState::default())
+        .manage(settings::SettingsState::default())
+        .manage(plugins::PluginRegistry::new())
         .setup(|app| {
             let store = open_store(app.handle());
+            // One keychain-backed store serves both roles: the registry asks it "is this key
+            // present" on every query, and the settings commands write to it.
+            let keychain = Arc::new(secrets::KeychainSecretStore::new());
+            let keys: Arc<dyn providers::KeyPresence> = keychain.clone();
+            let secret_store: Arc<dyn secrets::SecretStore> = keychain;
+            app.manage(commands::settings::SecretsState(secret_store));
             // Nothing in the app works without the HTTP client, so failing startup beats
             // launching a window whose every panel errors.
-            let service = service::build_default_service(Some(store))?;
+            let service = service::build_default_service(Some(store), keys)?;
             app.manage(service);
             Ok(())
         })
@@ -56,6 +67,12 @@ pub fn run() {
             commands::layout::layout_set,
             commands::layout::layout_delete,
             commands::layout::layout_keys,
+            commands::settings::key_status,
+            commands::settings::set_api_key,
+            commands::settings::delete_api_key,
+            commands::settings::get_settings,
+            commands::settings::update_settings,
+            commands::plugins::list_plugins,
             windows::link::set_link_symbol,
             windows::link::get_link_state,
             windows::popout::open_panel_window,

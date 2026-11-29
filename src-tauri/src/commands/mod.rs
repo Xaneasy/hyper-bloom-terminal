@@ -4,3 +4,5 @@
 pub mod data;
 pub mod export;
 pub mod layout;
+pub mod plugins;
+pub mod settings;
