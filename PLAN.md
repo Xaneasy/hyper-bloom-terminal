@@ -3,7 +3,7 @@
 ## Status
 Mode: unattended
 Phase: build
-Current milestone: M2 — Workspace engine, store, Chart, pop-out (in progress)
+Current milestone: M2 — Workspace engine, store, Chart, pop-out (in progress: built + pushed at addfb26; review must be re-run)
 Branch: feat/v1-foundation
 Last updated: 2026-11-29
 
@@ -244,13 +244,6 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
     `cargo build`. List visual checks needed ("open app, confirm X") in the Log for the morning.
 
 ## Blockers
-- 2026-11-29 M1 setup: `node_modules` is a real dir and `node_modules.nosync` was empty (CLAUDE.md wants a
-  symlink, else iCloud may evict packages). The unattended permissions blocked the mv/ln. — recommendation: run
-  `rmdir node_modules.nosync && mv node_modules node_modules.nosync && ln -s node_modules.nosync node_modules`.
-- 2026-11-29 M1 setup: cargo run from the repo root ignores `src-tauri/.cargo/config.toml`, so earlier builds
-  wrote `src-tauri/target` (iCloud-synced). check.sh now passes `--target-dir`; writing a root `.cargo/config.toml`
-  was blocked as a sensitive file. — recommendation: add `<repo>/.cargo/config.toml` with
-  `[build] target-dir = "src-tauri/target.nosync"`, then `rm -rf src-tauri/target`.
 - 2026-11-29 M1 review (contract decision): `not_found` stops DataService fall-through. Once a keyed provider
   (Finnhub) sits above Yahoo, a symbol Finnhub doesn't cover (^GSPC, EURUSD=X) never reaches Yahoo. —
   recommendation: before M3, let `not_found` (and provider-specific "unsupported" errors) fall through and return
@@ -287,6 +280,11 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - In-app scripting / backtest panel — biggest effort, quants already do this in Python via the SDK.
 
 ## Log
+- 2026-11-29 Recovery: iCloud evicted the Desktop copy (38 GB of build output filled the disk; a stray
+  src-tauri/target came from cargo run at the repo root). Repo re-cloned to ~/Developer/hyper-bloom-terminal
+  (symlinked from claude-dev/projects). The unpushed M2 review findings and the partial fixes from 3 fix agents
+  (killed by the headless 10-min background limit) were lost: **re-run the M2 review (4c) from addfb26**.
+  Root .cargo/config.toml added; old node_modules/target blockers resolved.
 - 2026-11-29 Scope approved. Scaffold rebuilt after iCloud evicted the first copy.
 - 2026-11-29 M1 done: Rust contracts, net layer (limiter/retry), Yahoo chart provider, DataService, themed Quote panel.
   Review r1 fixed 429/5xx retry classification and bar `as_of`; r2 found no Critical/High; its Medium (as_of

@@ -1,5 +1,7 @@
 # Hyper Bloom Terminal (HBT)
 
+@~/Desktop/claude-dev/CLAUDE.md
+
 Modern Bloomberg-style market terminal (Tauri desktop app) for retail traders and quants.
 
 ## Stack
@@ -27,8 +29,9 @@ Modern Bloomberg-style market terminal (Tauri desktop app) for retail traders an
 - The local API binds to 127.0.0.1 only and requires a token.
 
 ## Gotchas
-- **iCloud**: this repo is on the iCloud-synced Desktop. Heavy dirs must be named `*.nosync` so iCloud skips them: Cargo builds to `src-tauri/target.nosync` (via `src-tauri/.cargo/config.toml`), and `node_modules` is a symlink to `node_modules.nosync`. If files show `compressed,dataless` in `ls -lO` and reads fail with "Resource deadlock avoided", iCloud has evicted them.
+- **Location**: the real repo is `~/Developer/hyper-bloom-terminal` (outside iCloud); `~/Desktop/claude-dev/projects/hyper-bloom-terminal` is a symlink to it. It was moved on 2026-11-29 after iCloud evicted the repo twice. Never move it back under ~/Desktop.
+- Cargo builds to `src-tauri/target.nosync` from both the repo root and `src-tauri/` (two `.cargo/config.toml` files). Don't create a second target dir.
 - DuckDB `bundled` feature makes the first Rust build slow (5-15 min).
 
 ## Current focus
-- Overnight build M1-M4 (see PLAN.md Status/Autonomy).
+- M2 review, then M3-M4 (see PLAN.md Status/Autonomy).

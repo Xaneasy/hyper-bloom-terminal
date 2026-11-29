@@ -1,0 +1,4 @@
+# Cargo reads config from the *current directory* upward, so running cargo from the repo root
+# would ignore src-tauri/.cargo/config.toml. Point both at the same build dir.
+[build]
+target-dir = "src-tauri/target.nosync"
