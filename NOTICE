@@ -1,0 +1,30 @@
+Hyper Bloom Terminal
+Copyright 2026 The Hyper Bloom Terminal authors
+
+This product includes software developed by third parties, listed below.
+Each component remains under its own licence.
+
+--------------------------------------------------------------------------------
+
+TradingView Lightweight Charts™
+https://www.tradingview.com/
+https://github.com/tradingview/lightweight-charts
+
+This product includes TradingView Lightweight Charts™ (https://www.tradingview.com/),
+Copyright TradingView, Inc. Licensed under the Apache License, Version 2.0
+(https://www.apache.org/licenses/LICENSE-2.0).
+
+The in-chart TradingView attribution logo is kept enabled and links to
+https://www.tradingview.com/ as the licence requires.
+
+--------------------------------------------------------------------------------
+
+dockview
+https://github.com/mathuo/dockview
+Copyright (c) mathuo (https://github.com/mathuo). Licensed under the MIT License.
+
+--------------------------------------------------------------------------------
+
+DuckDB (bundled into the Rust backend via the duckdb crate)
+https://duckdb.org/
+Copyright (c) Stichting DuckDB Foundation. Licensed under the MIT License.
