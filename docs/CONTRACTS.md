@@ -128,7 +128,9 @@ these commands, which check the calling window themselves. "Main only" commands 
   without awaiting each one, so they can arrive out of order: every update carries a per-window
   `seq` that increases by one per update, starting above the `seq` in its `PopoutSnapshot` (so it
   keeps increasing across a webview reload). An update whose `seq` is not above the last one
-  applied is stale; it resolves without storing or forwarding anything.
+  applied is stale; it resolves without storing or forwarding anything. Caller-only: `label`
+  must be the calling window's own label, otherwise `invalid_request` (so no window can push a
+  huge `seq` for another pop-out and freeze its updates).
 - `close_popout({ label }) -> void` (main only) destroys a pop-out without re-docking it.
   Rejects with `invalid_request` for a label that isn't `panel-*` and `not_found` for a window
   that isn't open. `hbt://popout-closed` still fires.
@@ -137,10 +139,20 @@ these commands, which check the calling window themselves. "Main only" commands 
 - `layout_get({ key }) -> { value: unknown } | null` (main only); `null` when the key is missing.
 - `layout_set({ key, value }) -> void`, `layout_delete({ key }) -> boolean` (true if it
   existed), `layout_keys() -> string[]` (all main only). The file is Rust's fixed
-  `<app_data_dir>/layouts.json` (plugin-store's pretty JSON format); every set, and every delete
-  that removed something, writes it before resolving and rejects with `internal` if that fails.
-  Keys must be `current`, `named:<name>` or `current.unreadable-<suffix>` and at most 64
-  characters, and a value at most 1 MiB as JSON; otherwise `invalid_request`.
+  `<app_data_dir>/layouts.json`, in plugin-store's format (a pretty-printed JSON object of key to
+  value) but read and written by Rust directly, not through the plugin, whose `set`/`delete`
+  broadcast `store://change` with the value to every webview. Every set, and every delete that
+  removed something, writes the whole file atomically (temp file in the same directory, then
+  rename) before resolving; if that fails it rejects with `internal` and nothing changes, in
+  memory or on disk. A `layouts.json` that isn't a JSON object is renamed to
+  `layouts.json.corrupt-<UTC timestamp>` (logged as `hbt layouts: ...` on stderr) and the app
+  starts with no layouts, so the next write can't destroy it; if the rename or the read itself
+  fails, every `layout_*` command rejects with `internal` until it works.
+  Keys written must be `current`, `named:<name>` or `current.unreadable-<suffix>`, without
+  control characters, and at most 64 characters, and a value at most 1 MiB as JSON; otherwise
+  `invalid_request`. `layout_get` and `layout_delete` also accept a key already in the file that
+  starts with `named:` or `current` even if it has control characters (older builds wrote
+  them), still capped at 64 characters.
 
 ```ts
 interface PopoutSnapshot { state: unknown; seq: number } // seq: last applied update, 0 before any

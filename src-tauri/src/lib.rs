@@ -26,6 +26,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .manage(windows::LinkHub::new())
         .manage(windows::PopoutRegistry::new())
+        .manage(commands::layout::LayoutState::default())
         .setup(|app| {
             let store = open_store(app.handle());
             // Nothing in the app works without the HTTP client, so failing startup beats

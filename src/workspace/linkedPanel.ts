@@ -1,6 +1,7 @@
 // Link-group behaviour for one panel instance, shared by the docked WorkspacePanel and the
 // pop-out window so both follow (and drive) a group the same way.
 
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo } from "react";
 import { toHbtError } from "../lib/ipc";
 import type { HbtError } from "../lib/types";
@@ -8,6 +9,7 @@ import type { AnyPanelDef } from "../panels";
 import { checkSymbol } from "../panels/quote/params";
 import {
   applyLinkedSymbol,
+  parseLinkState,
   setLinkSymbol,
   useLinkedSymbol,
   useLinkStore,
@@ -114,10 +116,45 @@ export function rollbackLocalSymbol(state: LinkSyncState, change: LocalLinkChang
 }
 
 /**
+ * Groups after resyncing `group` to Rust's `get_link_state` snapshot. The snapshot has no seq,
+ * so the same rule as for sequenced changes is applied by hand: if any sequenced change landed
+ * for the group since the snapshot was requested (`seqAtRequest`), it is at least as new and
+ * wins. Returns `state.groups` itself when nothing changes.
+ */
+export function resyncGroup(
+  state: LinkSyncState,
+  group: LinkGroup,
+  snapshot: LinkState,
+  seqAtRequest: number | undefined,
+): LinkState {
+  if (state.seqs[group] !== seqAtRequest) return state.groups;
+  const symbol = snapshot[group];
+  if (state.groups[group] === symbol) return state.groups;
+  if (symbol !== undefined) return { ...state.groups, [group]: symbol };
+  const groups = { ...state.groups };
+  delete groups[group];
+  return groups;
+}
+
+async function fetchLinkState(): Promise<LinkState> {
+  return parseLinkState(await tauriInvoke<unknown>("get_link_state"));
+}
+
+/**
+ * Optimistic changes of this window still waiting on Rust, per group. Only the newest one
+ * settles the group: an older rejection would otherwise undo to a symbol a newer, still
+ * pending change has already replaced. `base` is the group before the first of them, so the
+ * fallback rollback goes back to a symbol Rust actually accepted.
+ */
+const inFlight = new Map<LinkGroup, { token: object; base: LocalLinkChange }>();
+
+/**
  * Applies the change locally first, then asks Rust to broadcast it. Without the local apply
  * the panel would briefly re-render on the group's old symbol (and refetch it) while the
- * command is in flight. Rust's normalized answer replaces it when it arrives; a rejection
- * restores the previous symbol so this window doesn't drift from the others.
+ * command is in flight. Rust's normalized answer replaces it when it arrives. On a rejection
+ * the group is resynced from Rust (`get_link_state`), so this window ends up where the others
+ * are even after several rejected changes in a row; only if that fails too is the change
+ * rolled back locally.
  *
  * Symbols Rust would reject are reported without touching the group at all.
  */
@@ -126,6 +163,7 @@ export function broadcastLinkSymbol(
   symbol: string,
   onError: (error: HbtError) => void,
   send: (group: LinkGroup, symbol: string) => Promise<unknown> = setLinkSymbol,
+  fetchState: () => Promise<LinkState> = fetchLinkState,
 ): void {
   const check = checkSymbol(symbol);
   if (!check.ok) {
@@ -133,17 +171,42 @@ export function broadcastLinkSymbol(
     return;
   }
   const before = useLinkStore.getState();
-  const change: LocalLinkChange = {
+  const base = inFlight.get(group)?.base ?? {
     group,
     symbol: check.symbol,
     previous: before.groups[group],
     previousSeq: before.seqs[group],
   };
+  const change: LocalLinkChange = { ...base, symbol: check.symbol };
+  const token = {};
+  inFlight.set(group, { token, base });
+  const isNewest = () => inFlight.get(group)?.token === token;
   before.applyLocal(group, check.symbol);
-  send(group, check.symbol).catch((err: unknown) => {
-    useLinkStore.setState((s) => ({ groups: rollbackLocalSymbol(s, change) }));
-    onError(toHbtError(err));
-  });
+
+  send(group, check.symbol).then(
+    () => {
+      if (isNewest()) inFlight.delete(group);
+    },
+    (err: unknown) => {
+      onError(toHbtError(err));
+      if (!isNewest()) return;
+      inFlight.delete(group);
+      const seqAtRequest = useLinkStore.getState().seqs[group];
+      fetchState().then(
+        (snapshot) => {
+          // A change sent meanwhile is newer than the snapshot; it settles the group itself.
+          if (inFlight.has(group)) return;
+          useLinkStore.setState((s) => ({
+            groups: resyncGroup(s, group, snapshot, seqAtRequest),
+          }));
+        },
+        () => {
+          if (inFlight.has(group)) return;
+          useLinkStore.setState((s) => ({ groups: rollbackLocalSymbol(s, change) }));
+        },
+      );
+    },
+  );
 }
 
 /** Chip handler: seeds an unset group with the panel's ticker, then reports the new group. */

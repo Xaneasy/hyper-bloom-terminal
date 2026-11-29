@@ -41,12 +41,26 @@ const NAMED_PREFIX = "named:";
 /** Copies of an autosave slot we could not use, kept before autosave may overwrite it. */
 export const CURRENT_BACKUP_PREFIX = "current.unreadable-";
 
-/** Trims and checks a user-entered layout name; throws with a message fit for the UI. */
-export function normalizeLayoutName(raw: string): string {
+/**
+ * Trims and checks the name of a layout to load or delete. Laxer than normalizeLayoutName:
+ * older builds saved names with control characters, and those must stay loadable and deletable.
+ */
+function existingLayoutName(raw: string): string {
   const name = raw.trim();
   if (!name) throw new Error("Layout name can't be empty.");
   if (name.length > MAX_LAYOUT_NAME_LENGTH) {
     throw new Error(`Layout name must be ${MAX_LAYOUT_NAME_LENGTH} characters or fewer.`);
+  }
+  return name;
+}
+
+/** Trims and checks a user-entered layout name; throws with a message fit for the UI. */
+export function normalizeLayoutName(raw: string): string {
+  const name = existingLayoutName(raw);
+  // Same set Rust's char::is_control rejects in layout keys (Unicode Cc), checked here so the
+  // user gets this message instead of a raw invalid_request.
+  if (/\p{Cc}/u.test(name)) {
+    throw new Error("Layout name can't contain tabs, line breaks or other control characters.");
   }
   return name;
 }
@@ -138,14 +152,14 @@ export function createLayoutStore(
     },
 
     async loadNamed(rawName) {
-      const name = normalizeLayoutName(rawName);
+      const name = existingLayoutName(rawName);
       const raw = await attempt(`load layout "${name}"`, () => backend.get(NAMED_PREFIX + name));
       if (raw === undefined) throw new Error(`No saved layout named "${name}".`);
       return migrateLayout(raw);
     },
 
     async deleteNamed(rawName) {
-      const name = normalizeLayoutName(rawName);
+      const name = existingLayoutName(rawName);
       const existed = await attempt(`delete layout "${name}"`, async () => {
         const found = await backend.delete(NAMED_PREFIX + name);
         if (found) await backend.save();

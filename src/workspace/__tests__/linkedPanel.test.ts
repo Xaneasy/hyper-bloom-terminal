@@ -2,13 +2,19 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { HbtError } from "../../lib/types";
 import { panels } from "../../panels";
 import { chartRequest, isValidCombo, type ChartParams } from "../../panels/chart";
-import { applyLinkedSymbol, useLinkStore, type LinkGroup } from "../../state/linkStore";
+import {
+  applyLinkedSymbol,
+  useLinkStore,
+  type LinkGroup,
+  type LinkState,
+} from "../../state/linkStore";
 import { migrateLayout } from "../layoutSchema";
 import {
   broadcastLinkSymbol,
   effectivePanelParams,
   linkWriteBack,
   resolvePanelParams,
+  resyncGroup,
   rollbackLocalSymbol,
   seedSymbolOnJoin,
   symbolOf,
@@ -167,16 +173,24 @@ describe("broadcastLinkSymbol", () => {
     useLinkStore.getState().apply({ group: "red", symbol: "AAPL", seq: 1 });
   });
 
+  /** Each call returns its own promise; settle them by index, in any order. */
   function deferredSend() {
-    let reject: (err: unknown) => void = () => {};
+    const calls: { resolve: (v: unknown) => void; reject: (err: unknown) => void }[] = [];
     const sent: [LinkGroup, string][] = [];
     const send = (group: LinkGroup, symbol: string) => {
       sent.push([group, symbol]);
-      return new Promise<unknown>((_, r) => (reject = r));
+      return new Promise<unknown>((resolve, reject) => calls.push({ resolve, reject }));
     };
-    return { send, sent, reject: (err: unknown) => reject(err) };
+    return {
+      send,
+      sent,
+      reject: (err: unknown, i = calls.length - 1) => calls[i].reject(err),
+      resolve: (i = calls.length - 1) => calls[i].resolve(undefined),
+    };
   }
 
+  const rejected = { kind: "invalid_request", message: "no", retryable: false };
+  const failingFetch = () => Promise.reject(new Error("get_link_state failed"));
   const settle = () => new Promise((r) => setTimeout(r, 0));
 
   it.each(["BRK B", "A".repeat(33), "AA\tPL", "   "])(
@@ -191,29 +205,128 @@ describe("broadcastLinkSymbol", () => {
     },
   );
 
-  it("applies a valid symbol, normalized, before Rust answers", () => {
-    const { send, sent } = deferredSend();
+  it("applies a valid symbol, normalized, before Rust answers", async () => {
+    const { send, sent, resolve } = deferredSend();
     broadcastLinkSymbol("red", " msft ", () => {}, send);
     expect(sent).toEqual([["red", "MSFT"]]);
     expect(useLinkStore.getState().groups.red).toBe("MSFT");
+    resolve();
+    await settle();
   });
 
-  it("restores the previous symbol when Rust rejects", async () => {
+  it("resyncs the group from Rust when Rust rejects", async () => {
     const errors: HbtError[] = [];
     const { send, reject } = deferredSend();
-    broadcastLinkSymbol("red", "MSFT", (e) => errors.push(e), send);
-    reject({ kind: "invalid_request", message: "no", retryable: false });
+    const fetches: number[] = [];
+    const fetchState = async () => {
+      fetches.push(1);
+      return { red: "AAPL", blue: "IGNORED" };
+    };
+    broadcastLinkSymbol("red", "MSFT", (e) => errors.push(e), send, fetchState);
+    reject(rejected);
     await settle();
-    expect(useLinkStore.getState().groups.red).toBe("AAPL");
+    expect(fetches).toHaveLength(1);
+    // Only the rejected group is resynced.
+    expect(useLinkStore.getState().groups).toEqual({ red: "AAPL" });
     expect(errors.map((e) => e.kind)).toEqual(["invalid_request"]);
   });
 
-  it("keeps a newer change from another window when Rust rejects", async () => {
+  it("ends where Rust is after two rejected changes in a row (A then B)", async () => {
+    const errors: HbtError[] = [];
     const { send, reject } = deferredSend();
-    broadcastLinkSymbol("red", "MSFT", () => {}, send);
+    const fetchState = async () => ({ red: "AAPL" });
+    broadcastLinkSymbol("red", "MSFT", (e) => errors.push(e), send, fetchState);
+    broadcastLinkSymbol("red", "NVDA", (e) => errors.push(e), send, fetchState);
+    reject(rejected, 0);
+    await settle();
+    // B is still pending, so A's rejection doesn't touch the group.
+    expect(useLinkStore.getState().groups.red).toBe("NVDA");
+    reject(rejected, 1);
+    await settle();
+    expect(useLinkStore.getState().groups.red).toBe("AAPL");
+    expect(errors).toHaveLength(2);
+  });
+
+  it("falls back to the symbol before the whole chain when get_link_state fails", async () => {
+    const { send, reject } = deferredSend();
+    broadcastLinkSymbol("red", "MSFT", () => {}, send, failingFetch);
+    broadcastLinkSymbol("red", "NVDA", () => {}, send, failingFetch);
+    reject(rejected, 0);
+    reject(rejected, 1);
+    await settle();
+    expect(useLinkStore.getState().groups.red).toBe("AAPL");
+  });
+
+  it("keeps an accepted earlier change when a later one is rejected", async () => {
+    const { send, reject, resolve } = deferredSend();
+    broadcastLinkSymbol("red", "MSFT", () => {}, send, failingFetch);
+    broadcastLinkSymbol("red", "NVDA", () => {}, send, failingFetch);
+    // What setLinkSymbol does with Rust's answer for MSFT.
+    useLinkStore.getState().apply({ group: "red", symbol: "MSFT", seq: 2 });
+    resolve(0);
+    reject(rejected, 1);
+    await settle();
+    expect(useLinkStore.getState().groups.red).toBe("MSFT");
+  });
+
+  it("restores the previous symbol when Rust rejects and get_link_state fails", async () => {
+    const { send, reject } = deferredSend();
+    broadcastLinkSymbol("red", "MSFT", () => {}, send, failingFetch);
+    reject(rejected);
+    await settle();
+    expect(useLinkStore.getState().groups.red).toBe("AAPL");
+  });
+
+  it.each([
+    // Rust already holds the other window's change when the snapshot is taken.
+    ["resync", async () => ({ red: "TSLA" })],
+    ["fallback", failingFetch],
+  ])("keeps a newer change from another window when Rust rejects (%s)", async (_, fetch) => {
+    const { send, reject } = deferredSend();
+    broadcastLinkSymbol("red", "MSFT", () => {}, send, fetch);
     useLinkStore.getState().apply({ group: "red", symbol: "TSLA", seq: 2 });
     reject({ kind: "internal", message: "no", retryable: false });
     await settle();
     expect(useLinkStore.getState().groups.red).toBe("TSLA");
+  });
+
+  it("doesn't let a late snapshot clobber a change sent while it was loading", async () => {
+    const { send, reject, resolve } = deferredSend();
+    let answer: (s: LinkState) => void = () => {};
+    const fetchState = () => new Promise<LinkState>((r) => (answer = r));
+    broadcastLinkSymbol("red", "MSFT", () => {}, send, fetchState);
+    reject(rejected);
+    await settle();
+    broadcastLinkSymbol("red", "NVDA", () => {}, send, fetchState);
+    answer({ red: "AAPL" });
+    await settle();
+    expect(useLinkStore.getState().groups.red).toBe("NVDA");
+    resolve(1);
+    await settle();
+  });
+});
+
+describe("resyncGroup", () => {
+  it("takes the snapshot's symbol when no sequenced change landed meanwhile", () => {
+    const state = { groups: { red: "MSFT", blue: "X" }, seqs: { red: 3 } };
+    expect(resyncGroup(state, "red", { red: "AAPL", blue: "Y" }, 3)).toEqual({
+      red: "AAPL",
+      blue: "X",
+    });
+  });
+
+  it("removes a group Rust has no symbol for", () => {
+    const state = { groups: { red: "MSFT" }, seqs: {} };
+    expect(resyncGroup(state, "red", {}, undefined)).toEqual({});
+  });
+
+  it("keeps a sequenced change that landed after the request", () => {
+    const state = { groups: { red: "TSLA" }, seqs: { red: 4 } };
+    expect(resyncGroup(state, "red", { red: "AAPL" }, 3)).toBe(state.groups);
+  });
+
+  it("returns the same object when already in sync", () => {
+    const state = { groups: { red: "AAPL" }, seqs: { red: 3 } };
+    expect(resyncGroup(state, "red", { red: "AAPL" }, 3)).toBe(state.groups);
   });
 });

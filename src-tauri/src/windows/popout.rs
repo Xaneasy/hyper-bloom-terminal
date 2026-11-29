@@ -119,6 +119,18 @@ pub fn ensure_main_window(caller: &str) -> HbtResult<()> {
     }
 }
 
+/// A pop-out may only update its own state. Otherwise any window could push a huge `seq` for
+/// another pop-out and make every later real update of it look stale.
+pub fn ensure_own_label(caller: &str, label: &str) -> HbtResult<()> {
+    if caller == label {
+        Ok(())
+    } else {
+        Err(HbtError::InvalidRequest(format!(
+            "window {caller:?} may not update pop-out {label:?}; only that pop-out can"
+        )))
+    }
+}
+
 /// Keeps `close_popout` from ever destroying main or any other non-pop-out window.
 pub fn ensure_popout_label(label: &str) -> HbtResult<()> {
     match label.strip_prefix(POPOUT_LABEL_PREFIX) {
@@ -216,11 +228,13 @@ pub fn get_popout_state(
 #[tauri::command]
 pub async fn update_popout_state(
     app: AppHandle,
+    caller: WebviewWindow,
     registry: State<'_, PopoutRegistry>,
     label: String,
     seq: u64,
     state_json: String,
 ) -> Result<(), HbtError> {
+    ensure_own_label(caller.label(), &label)?;
     let Some(state) = registry.update(&label, seq, &state_json)? else {
         return Ok(());
     };
@@ -387,6 +401,24 @@ mod tests {
                 ensure_main_window(caller).unwrap_err().kind(),
                 "invalid_request",
                 "caller {caller:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_popout_itself_may_update_its_state() {
+        assert!(ensure_own_label("panel-a", "panel-a").is_ok());
+        for (caller, label) in [
+            ("panel-b", "panel-a"),
+            (MAIN_WINDOW_LABEL, "panel-a"),
+            ("panel-a", "panel-A"),
+            ("panel-a", "panel-a "),
+            ("", "panel-a"),
+        ] {
+            assert_eq!(
+                ensure_own_label(caller, label).unwrap_err().kind(),
+                "invalid_request",
+                "caller {caller:?} label {label:?}"
             );
         }
     }

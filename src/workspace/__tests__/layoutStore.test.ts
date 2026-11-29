@@ -25,18 +25,37 @@ describe("normalizeLayoutName", () => {
   it("trims and keeps 1-40 characters", () => {
     expect(normalizeLayoutName("  Morning scan  ")).toBe("Morning scan");
     expect(normalizeLayoutName("x".repeat(40))).toBe("x".repeat(40));
+    // Surrounding tabs and newlines are whitespace and trim away; only inner ones are refused.
+    expect(normalizeLayoutName("\tMorning\n")).toBe("Morning");
   });
 
   it.each([
     ["empty", "", /can't be empty/],
     ["whitespace only", "   ", /can't be empty/],
     ["41 characters", "x".repeat(41), /40 characters or fewer/],
+    ["a tab", "Morning\tscan", /control characters/],
+    ["a line break", "Morning\nscan", /control characters/],
+    ["a NUL", "a\u0000b", /control characters/],
+    ["DEL", "a\u007fb", /control characters/],
+    ["a C1 control", "a\u0085b", /control characters/],
   ])("rejects %s", (_label, raw, message) => {
     expect(() => normalizeLayoutName(raw)).toThrow(message);
   });
 });
 
 describe("createLayoutStore", () => {
+  it("refuses to save a name with a control character, but loads and deletes an old one", async () => {
+    const backend = createMemoryLayoutBackend({ "named:Old\tname": quoteLayout() });
+    const store = createLayoutStore(backend);
+    await expect(store.saveNamed("New\tname", quoteLayout())).rejects.toThrow(/control characters/);
+    expect(await backend.keys()).toEqual(["named:Old\tname"]);
+
+    expect(await store.listNamed()).toEqual(["Old\tname"]);
+    expect(await store.loadNamed("Old\tname")).toEqual(quoteLayout());
+    await store.deleteNamed("Old\tname");
+    expect(await store.listNamed()).toEqual([]);
+  });
+
   it("round-trips a named layout", async () => {
     const store = createLayoutStore(createMemoryLayoutBackend());
     await store.saveNamed("Morning", quoteLayout());
