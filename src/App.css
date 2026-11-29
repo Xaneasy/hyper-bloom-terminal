@@ -36,6 +36,18 @@
   overflow: auto;
 }
 
+/* Dockview sizes itself to its container and scrolls nothing, so the dock gets a fixed box. */
+.hbt-app__workspace--dock {
+  padding: var(--space-2);
+  overflow: hidden;
+}
+
+.hbt-app__loading {
+  margin: var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
 .hbt-app__slot {
   display: flex;
   flex-direction: column;

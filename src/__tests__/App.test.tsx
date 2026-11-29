@@ -4,11 +4,12 @@ import App from "../App";
 
 // Server rendering runs no effects, so this exercises the shell without touching IPC.
 describe("App shell", () => {
-  it("renders the top bar and the quote panel loading state", () => {
+  it("renders the top bar and waits for the saved layout before mounting the dock", () => {
     const html = renderToStaticMarkup(<App />);
     expect(html).toContain("Hyper Bloom Terminal");
     expect(html).toContain("metal-text");
-    expect(html).toContain(">DES<");
-    expect(html).toContain("Loading AAPL…");
+    expect(html).toContain("Loading workspace…");
+    // The layout menu needs the workspace, so it appears only once the layout has loaded.
+    expect(html).not.toContain(">Layouts<");
   });
 });

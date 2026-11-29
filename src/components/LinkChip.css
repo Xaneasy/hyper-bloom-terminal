@@ -1,0 +1,91 @@
+/* Link colours come from the --link-* tokens in theme/tokens.css. */
+.hbt-link-chip {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.hbt-link-chip [data-group="red"] {
+  --chip-color: var(--link-red);
+}
+.hbt-link-chip [data-group="green"] {
+  --chip-color: var(--link-green);
+}
+.hbt-link-chip [data-group="blue"] {
+  --chip-color: var(--link-blue);
+}
+.hbt-link-chip [data-group="yellow"] {
+  --chip-color: var(--link-yellow);
+}
+
+.hbt-link-chip__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  cursor: pointer;
+}
+
+.hbt-link-chip__button:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.hbt-link-chip__button:focus-visible,
+.hbt-link-chip__option:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.hbt-link-chip__dot {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: var(--radius-pill);
+  background: var(--chip-color);
+}
+
+/* Unlinked: a hollow ring, so "no group" never reads as a colour. */
+[data-group="none"] > .hbt-link-chip__dot {
+  border: 1px solid var(--silver-3);
+  background: transparent;
+}
+
+.hbt-link-chip__menu {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  right: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 120px;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+  box-shadow: var(--shadow-md);
+}
+
+.hbt-link-chip__option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.hbt-link-chip__option:hover,
+.hbt-link-chip__option[aria-checked="true"] {
+  background: var(--bg-hover);
+}

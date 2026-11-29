@@ -1,0 +1,153 @@
+/*
+ * Dockview on HBT tokens. The theme stacks `hbt-dockview` on `dockview-theme-abyss-spaced`
+ * (see Workspace.tsx): the spaced theme supplies the rounded, gapped group structure and this
+ * file remaps its variables. The double-class selector outranks the spaced theme's own values.
+ */
+.dockview-theme-abyss-spaced.hbt-dockview {
+  color-scheme: dark;
+  font-family: var(--font-ui);
+
+  /* The gap colour between tiles, and each tile's surfaces. */
+  --dv-group-view-background-color: var(--bg-0);
+  --dv-tabs-and-actions-container-background-color: var(--bg-1);
+  --dv-floating-titlebar-background-color: var(--bg-1);
+
+  --dv-activegroup-visiblepanel-tab-background-color: var(--bg-3);
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--bg-2);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-activegroup-visiblepanel-tab-color: var(--text-primary);
+  --dv-activegroup-hiddenpanel-tab-color: var(--text-secondary);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--text-secondary);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--text-muted);
+  --dv-tab-divider-color: transparent;
+
+  --dv-separator-border: var(--border-subtle);
+  --dv-paneview-header-border-color: var(--border);
+  --dv-paneview-active-outline-color: var(--focus-ring-color);
+  --dv-icon-hover-background-color: var(--bg-hover);
+  --dv-tabs-container-scrollbar-color: var(--silver-3);
+
+  --dv-drag-over-background-color: var(--selection-bg);
+  --dv-drag-over-border-color: var(--focus-ring-color);
+  --dv-edge-dock-indicator-color: var(--focus-ring-color);
+
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--border-strong);
+
+  --dv-floating-box-shadow: var(--shadow-lg);
+  --dv-floating-border: 1px solid var(--border);
+  --dv-floating-group-border: 1px solid var(--border);
+
+  --dv-spacing-padding: var(--space-3);
+  --dv-border-radius: var(--radius-bubble);
+  --dv-tab-border-radius: var(--radius-sm);
+  --dv-dropdown-border-radius: var(--radius-md);
+  --dv-sash-border-radius: var(--radius-xs);
+
+  --dv-tab-font-size: var(--text-sm);
+  --dv-tabs-and-actions-container-font-size: var(--text-sm);
+  --dv-tabs-and-actions-container-height: 36px;
+  --dv-tab-margin-block: 6px;
+  --dv-tab-margin-inline: var(--space-1);
+
+  /* Dockview's tab-group chips reuse the link-group colours so the two never disagree. */
+  --dv-tab-group-color-red: var(--link-red);
+  --dv-tab-group-color-green: var(--link-green);
+  --dv-tab-group-color-blue: var(--link-blue);
+  --dv-tab-group-color-yellow: var(--link-yellow);
+  --dv-tab-group-color-grey: var(--silver-3);
+}
+
+.hbt-workspace {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Each group is a bubble: hairline border, soft shadow, brushed-metal header. */
+.hbt-dockview .dv-groupview {
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md), var(--shadow-inset-top);
+}
+
+.hbt-dockview .dv-groupview.dv-active-group {
+  border-color: var(--border-strong);
+}
+
+.hbt-dockview .dv-groupview .dv-tabs-and-actions-container {
+  background: var(--metal-header), var(--bg-1);
+}
+
+.hbt-dockview .dv-groupview .dv-content-container {
+  background-color: var(--bg-1);
+}
+
+.hbt-dockview .dv-tab {
+  font-weight: var(--weight-medium);
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.hbt-dockview .dv-tab:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* The group is already the bubble, so the panel's own Bubble just fills it. */
+.hbt-workspace__panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.hbt-workspace__panel > .hbt-bubble {
+  flex: 1;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.hbt-group-actions-host {
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+
+.hbt-group-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+}
+
+.hbt-group-actions__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease);
+}
+
+.hbt-group-actions__button:hover {
+  background: var(--bg-hover);
+  color: var(--silver-1);
+}
+
+.hbt-group-actions__button[aria-pressed="true"] {
+  color: var(--silver-1);
+}
+
+.hbt-group-actions__button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
