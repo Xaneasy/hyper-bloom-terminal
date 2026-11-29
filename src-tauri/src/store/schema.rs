@@ -12,7 +12,7 @@ use crate::error::HbtResult;
 
 /// `(version, sql)` in ascending order. Each runs in its own transaction with the bump of
 /// `schema_version`, so a failed migration leaves the database at the previous version.
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1_CACHE_TABLES)];
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1_CACHE_TABLES), (2, V2_ENTRY_BAR_COUNT)];
 
 const V1_CACHE_TABLES: &str = r#"
 CREATE TABLE bars (
@@ -67,6 +67,13 @@ CREATE TABLE cache_entries (
     delay_kind    VARCHAR   NOT NULL,
     delay_minutes BIGINT
 );
+"#;
+
+/// How many distinct bars a bars entry stored, so a read can tell whether another request's
+/// write has since added or removed rows inside its window. NULL for quote entries and for bars
+/// entries written before this migration; the latter read as a miss and are refetched.
+const V2_ENTRY_BAR_COUNT: &str = r#"
+ALTER TABLE cache_entries ADD COLUMN bar_count BIGINT;
 "#;
 
 /// Per-connection scratch space. TEMP tables live only for this connection and are never
@@ -176,5 +183,40 @@ mod tests {
         // Data written before the reopen survives it.
         assert_eq!(scalar_i64(&store, "SELECT count(*) FROM quotes"), 1);
         assert!(store.get_any(&quote_req("AAPL")).unwrap().is_some());
+    }
+
+    #[test]
+    fn v1_database_upgrades_and_its_bars_entries_read_as_misses() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hbt.duckdb");
+        {
+            // A database as M2 shipped it: only migration 1, with one bars entry and its row.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (
+                     version    BIGINT    PRIMARY KEY,
+                     applied_at TIMESTAMP NOT NULL DEFAULT current_timestamp
+                 );",
+            )
+            .unwrap();
+            conn.execute_batch(V1_CACHE_TABLES).unwrap();
+            conn.execute_batch(
+                r#"INSERT INTO schema_version (version) VALUES (1);
+                   INSERT INTO bars VALUES ('AAPL', '1d', 100, 1, 2, 0.5, 1.5, NULL, NULL,
+                       'yahoo', TIMESTAMP '2026-01-02 15:00:00', NULL, 'end_of_day', NULL);
+                   INSERT INTO cache_entries VALUES ('bars AAPL 1d range 6mo', 'bars', 'AAPL',
+                       '1d', 100, 100, 'yahoo', TIMESTAMP '2026-01-02 15:00:00', NULL,
+                       'end_of_day', NULL);"#,
+            )
+            .unwrap();
+        }
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            current_version(&store.conn().unwrap()).unwrap(),
+            latest_version()
+        );
+        // Without a stored count the entry can't be checked against its rows, so it is refetched.
+        assert!(store.get_any(&bars_req("AAPL")).unwrap().is_none());
     }
 }

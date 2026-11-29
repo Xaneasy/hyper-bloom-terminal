@@ -61,11 +61,15 @@ impl DataService {
     ///
     /// Fall-through policy: a provider error moves on to the next provider when another source
     /// could plausibly succeed: transient failures (`retryable()`: network, rate limited,
-    /// upstream 5xx) and `Parse`, since one source changing its payload says nothing about the
-    /// others. Every other error is returned at once: `NotFound` and `InvalidRequest` describe
-    /// the request itself, and `Internal` (or a key problem) is a bug or setup issue that
-    /// retrying elsewhere would only hide. When every provider fails, the last error wins,
-    /// because it comes from the final fallback the user would otherwise have been served by.
+    /// upstream 5xx), `Parse`, since one source changing its payload says nothing about the
+    /// others, and `NotFound`, since sources cover different symbols (a keyed provider may lack
+    /// `^GSPC` that Yahoo has). Providers report a symbol they don't cover as `NotFound`.
+    /// Every other error is returned at once: `InvalidRequest` describes the request itself,
+    /// and `Internal` (or a key problem) is a bug or setup issue that retrying elsewhere would
+    /// only hide. When every provider fails with `NotFound`, the first one's error is returned
+    /// (the preferred source's answer). Otherwise, when every provider fails, the last error
+    /// wins, because it comes from the final fallback the user would otherwise have been
+    /// served by.
     pub async fn query(&self, req: DataRequest) -> HbtResult<DataResponse> {
         self.query_at(req, Utc::now()).await
     }
@@ -125,7 +129,9 @@ impl DataService {
             return Err(self.unavailable(cap));
         }
 
+        let mut first_not_found = None;
         let mut last_err = None;
+        let mut only_not_found = true;
         for provider in providers {
             match provider.fetch(req).await {
                 Ok(resp) if resp.capability() == cap => return Ok(resp),
@@ -137,9 +143,23 @@ impl DataService {
                         resp.capability().as_str()
                     )));
                 }
-                Err(err) if falls_through(&err) => last_err = Some(err),
+                Err(err @ HbtError::NotFound(_)) => {
+                    if first_not_found.is_none() {
+                        first_not_found = Some(err.clone());
+                    }
+                    last_err = Some(err);
+                }
+                Err(err) if falls_through(&err) => {
+                    only_not_found = false;
+                    last_err = Some(err);
+                }
                 Err(err) => return Err(err),
             }
+        }
+        // Every attempt was not_found: the highest-priority source's answer is the one the
+        // user would have got with that source alone.
+        if only_not_found && let Some(first) = first_not_found {
+            return Err(first);
         }
         Err(last_err.unwrap_or_else(|| {
             HbtError::Internal(format!("no provider attempt recorded for {}", cap.as_str()))
@@ -383,9 +403,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn not_found_falls_through_to_next_provider() {
+        let (svc, log) = Harness::new()
+            .with(
+                "keyed",
+                10,
+                None,
+                Behavior::Fail(HbtError::NotFound("keyed does not cover ^GSPC".into())),
+            )
+            .with("fallback", 0, None, Behavior::Answer)
+            .service();
+        let resp = svc.query(quote("^GSPC")).await.unwrap();
+        assert_eq!(resp.provenance().source, "fallback");
+        assert_eq!(calls(&log), ["keyed", "fallback"]);
+    }
+
+    #[tokio::test]
+    async fn all_not_found_returns_the_first_providers_error() {
+        let first = HbtError::NotFound("first: no such symbol ZZZZ".into());
+        let (svc, log) = Harness::new()
+            .with("first", 10, None, Behavior::Fail(first.clone()))
+            .with(
+                "second",
+                5,
+                None,
+                Behavior::Fail(HbtError::NotFound("second: unsupported".into())),
+            )
+            .with(
+                "third",
+                0,
+                None,
+                Behavior::Fail(HbtError::NotFound("third: unknown".into())),
+            )
+            .service();
+        assert_eq!(svc.query(quote("ZZZZ")).await.unwrap_err(), first);
+        assert_eq!(calls(&log), ["first", "second", "third"]);
+    }
+
+    #[tokio::test]
+    async fn mixed_not_found_and_transient_failures_return_the_last_error() {
+        let network = HbtError::Network("second is down".into());
+        let (svc, log) = Harness::new()
+            .with(
+                "first",
+                10,
+                None,
+                Behavior::Fail(HbtError::NotFound("ZZZZ".into())),
+            )
+            .with("second", 0, None, Behavior::Fail(network.clone()))
+            .service();
+        assert_eq!(svc.query(quote("ZZZZ")).await.unwrap_err(), network);
+        assert_eq!(calls(&log), ["first", "second"]);
+
+        // And the other way round: the last error still wins, as before not_found fell through.
+        let not_found = HbtError::NotFound("second: ZZZZ".into());
+        let (svc, _) = Harness::new()
+            .with(
+                "first",
+                10,
+                None,
+                Behavior::Fail(HbtError::Network("first is down".into())),
+            )
+            .with("second", 0, None, Behavior::Fail(not_found.clone()))
+            .service();
+        assert_eq!(svc.query(quote("ZZZZ")).await.unwrap_err(), not_found);
+    }
+
+    #[tokio::test]
+    async fn non_fallthrough_error_after_not_found_stops() {
+        let (svc, log) = Harness::new()
+            .with(
+                "first",
+                10,
+                None,
+                Behavior::Fail(HbtError::NotFound("ZZZZ".into())),
+            )
+            .with(
+                "second",
+                5,
+                None,
+                Behavior::Fail(HbtError::Internal("bug".into())),
+            )
+            .with("third", 0, None, Behavior::Answer)
+            .service();
+        assert_eq!(
+            svc.query(quote("AAPL")).await.unwrap_err().kind(),
+            "internal"
+        );
+        assert_eq!(calls(&log), ["first", "second"]);
+    }
+
+    #[tokio::test]
     async fn non_retryable_error_returns_without_trying_next() {
         for err in [
-            HbtError::NotFound("ZZZZ".into()),
             HbtError::InvalidRequest("range".into()),
             HbtError::Internal("bug".into()),
         ] {

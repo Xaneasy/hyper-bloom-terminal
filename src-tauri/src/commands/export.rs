@@ -41,8 +41,19 @@ pub async fn export_data(
     let Some(path) = pick_save_path(&app, &req, format).await? else {
         return Ok(None);
     };
-    let path = with_extension_if_missing(path, extension(format));
-    let rows = export_blocking(store, req, format, path.clone()).await?;
+    let path = final_export_path(path, extension(format))?;
+    let rows = export_blocking(store, req, format, path.clone())
+        .await
+        .map_err(|err| match err {
+            // The query above succeeded, so "never fetched" can't be the cause: the write-back
+            // failed (and was logged by DataService).
+            HbtError::NotFound(_) => HbtError::Internal(
+                "the data was fetched but the local store could not save it (see logs), \
+                 so there is nothing to export"
+                    .into(),
+            ),
+            other => other,
+        })?;
     Ok(Some(ExportResult {
         path: path.display().to_string(),
         rows,
@@ -165,6 +176,20 @@ pub fn with_extension_if_missing(path: PathBuf, ext: &str) -> PathBuf {
     }
 }
 
+/// The path to write for what the dialog returned. The dialog only confirmed overwriting the
+/// name the user typed; if adding the extension names a different file that already exists,
+/// that file was never confirmed, so refuse rather than replace it silently.
+pub fn final_export_path(picked: PathBuf, ext: &str) -> HbtResult<PathBuf> {
+    let path = with_extension_if_missing(picked.clone(), ext);
+    if path != picked && path.exists() {
+        return Err(HbtError::InvalidRequest(format!(
+            "{} already exists; export again and pick that file or another name",
+            path.display()
+        )));
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,6 +278,36 @@ mod tests {
         assert_eq!(
             with_extension_if_missing(PathBuf::from("/tmp/aapl.txt"), "csv"),
             PathBuf::from("/tmp/aapl.txt")
+        );
+    }
+
+    #[test]
+    fn final_path_refuses_an_unconfirmed_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("aapl.csv"), "keep me").unwrap();
+
+        let err = final_export_path(dir.path().join("aapl"), "csv").unwrap_err();
+        assert_eq!(err.kind(), "invalid_request");
+        assert!(err.message().contains("already exists"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("aapl.csv")).unwrap(),
+            "keep me"
+        );
+    }
+
+    #[test]
+    fn final_path_allows_confirmed_or_new_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("aapl.csv");
+        std::fs::write(&existing, "old").unwrap();
+        // The dialog confirmed this exact name, so overwriting it is what the user chose.
+        assert_eq!(
+            final_export_path(existing.clone(), "csv").unwrap(),
+            existing
+        );
+        assert_eq!(
+            final_export_path(dir.path().join("msft"), "csv").unwrap(),
+            dir.path().join("msft.csv")
         );
     }
 }

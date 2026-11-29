@@ -21,19 +21,33 @@ pub enum LinkGroup {
     Yellow,
 }
 
-/// Payload of `hbt://link-changed`: `{ "group": "red", "symbol": "AAPL" }`.
+/// Payload of `hbt://link-changed` and the result of `set_link_symbol`:
+/// `{ "group": "red", "symbol": "AAPL", "seq": 7 }`.
+///
+/// The hub stores a change and broadcasts it in two steps, so two concurrent sets can be
+/// delivered in the opposite order to the one they were stored in. `seq` is the order they
+/// were stored in (hub-wide, strictly increasing, starting at 1), so a window can drop any
+/// change for a group whose `seq` is not above the last one it applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkChanged {
     pub group: LinkGroup,
     pub symbol: String,
+    pub seq: u64,
 }
 
 /// Serializes as `{ "red": "AAPL", ... }`; groups never set are absent.
 pub type LinkState = BTreeMap<LinkGroup, String>;
 
 #[derive(Debug, Default)]
+struct Inner {
+    groups: LinkState,
+    /// The `seq` of the last stored change; 0 before any.
+    last_seq: u64,
+}
+
+#[derive(Debug, Default)]
 pub struct LinkHub {
-    groups: Mutex<LinkState>,
+    inner: Mutex<Inner>,
 }
 
 impl LinkHub {
@@ -44,21 +58,26 @@ impl LinkHub {
     /// Normalizes and stores the symbol, returning the change to broadcast.
     pub fn set(&self, group: LinkGroup, raw_symbol: &str) -> HbtResult<LinkChanged> {
         let symbol = normalize_link_symbol(raw_symbol)?;
-        // Each write is a single insert, so a poisoned lock still holds a consistent map.
-        let mut groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
-        groups.insert(group, symbol.clone());
-        Ok(LinkChanged { group, symbol })
+        // Nothing in the critical section can panic between the two writes, so a poisoned
+        // lock still holds a consistent map and counter.
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // Assigned under the same lock as the insert, so seq order is storage order.
+        inner.last_seq += 1;
+        let seq = inner.last_seq;
+        inner.groups.insert(group, symbol.clone());
+        Ok(LinkChanged { group, symbol, seq })
     }
 
     pub fn get(&self, group: LinkGroup) -> Option<String> {
-        let groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
-        groups.get(&group).cloned()
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.groups.get(&group).cloned()
     }
 
     pub fn snapshot(&self) -> LinkState {
-        self.groups
+        self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .groups
             .clone()
     }
 }
@@ -106,7 +125,8 @@ mod tests {
             change,
             LinkChanged {
                 group: LinkGroup::Red,
-                symbol: "AAPL".into()
+                symbol: "AAPL".into(),
+                seq: 1,
             }
         );
         assert_eq!(hub.get(LinkGroup::Red).as_deref(), Some("AAPL"));
@@ -159,11 +179,47 @@ mod tests {
         let change = LinkChanged {
             group: LinkGroup::Green,
             symbol: "QQQ".into(),
+            seq: 7,
         };
         assert_eq!(
             serde_json::to_value(change).unwrap(),
-            json!({"group": "green", "symbol": "QQQ"})
+            json!({"group": "green", "symbol": "QQQ", "seq": 7})
         );
+    }
+
+    #[test]
+    fn seq_is_hub_wide_and_skips_rejected_sets() {
+        let hub = LinkHub::new();
+        assert_eq!(hub.set(LinkGroup::Red, "AAPL").unwrap().seq, 1);
+        assert_eq!(hub.set(LinkGroup::Blue, "MSFT").unwrap().seq, 2);
+        assert!(hub.set(LinkGroup::Red, "   ").is_err());
+        assert_eq!(hub.set(LinkGroup::Red, "NVDA").unwrap().seq, 3);
+    }
+
+    #[test]
+    fn highest_seq_matches_final_state_under_concurrent_sets() {
+        let hub = std::sync::Arc::new(LinkHub::new());
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let hub = std::sync::Arc::clone(&hub);
+                std::thread::spawn(move || {
+                    (0..50)
+                        .map(|j| hub.set(LinkGroup::Red, &format!("S{i}X{j}")).unwrap())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let changes: Vec<LinkChanged> = handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect();
+
+        let mut seqs: Vec<u64> = changes.iter().map(|c| c.seq).collect();
+        seqs.sort_unstable();
+        assert_eq!(seqs, (1..=400).collect::<Vec<_>>(), "unique and gapless");
+        // A window that keeps only the highest seq ends up where the hub is.
+        let latest = changes.iter().max_by_key(|c| c.seq).unwrap();
+        assert_eq!(hub.get(LinkGroup::Red), Some(latest.symbol.clone()));
     }
 
     #[test]

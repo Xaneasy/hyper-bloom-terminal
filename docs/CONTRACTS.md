@@ -82,7 +82,26 @@ interface HbtError {
   with `HbtError`). Fetches `req` through `query` first (a cache hit when a panel just showed it),
   then opens the native save dialog from Rust; the webview never supplies the write path.
   Resolves `null` when the user cancels. Rejects with `internal` "local store unavailable" when
-  the app runs without a store, and with `query`'s error if the data can't be fetched.
+  the app runs without a store, with `query`'s error if the data can't be fetched, with
+  `internal` "... the local store could not save it (see logs) ..." if the fetch succeeded but
+  the write-back failed, and with `invalid_request` "... already exists ..." if adding the
+  extension (below) would name an existing file the dialog never confirmed overwriting.
+- `set_link_symbol({ group: LinkGroup, symbol: string }) -> LinkChanged` (M2; rejects with
+  `invalid_request` for a symbol `query` would reject). Stores the normalized symbol and
+  broadcasts it to every window as `hbt://link-changed`.
+- `get_link_state() -> LinkState`
+
+```ts
+type LinkGroup = "red" | "green" | "blue" | "yellow";
+type LinkState = Partial<Record<LinkGroup, string>>; // { red: "AAPL" }; unset groups absent
+// Payload of `hbt://link-changed` and the result of `set_link_symbol`.
+interface LinkChanged { group: LinkGroup; symbol: string; seq: number }
+```
+
+`seq` is a hub-wide counter (starts at 1, +1 per stored change across all groups), assigned in
+the same critical section that stores the change. Storing and broadcasting are separate steps,
+so concurrent sets can arrive out of order; a window applies a `LinkChanged` (event or command
+result) only if its `seq` is greater than the last `seq` it applied for that group.
 
 ```ts
 type ExportFormat = "csv" | "parquet" | "json"; // json is newline-delimited, saved as .jsonl
@@ -103,12 +122,28 @@ and `"AAPL"` share an entry. Store read/write failures don't fail the query: a r
 as a miss and a write error still returns the fresh data; both are logged to stderr as
 `hbt store: ...`.
 
+A hit never mixes provenance: bars rows are shared by every request for the same symbol and
+interval, so a stored bars entry is served only if every row in its window still carries the
+entry's exact provenance and the row count matches what it stored; otherwise it is a miss and
+is refetched. Writes only overwrite rows (and entries) with an equal or newer `fetched_at`, and
+a bars write drops older rows inside its window that the new response no longer contains. An
+entry whose `fetched_at` is later than now (clock moved back) counts as stale.
+
 ## Rust side
 - `Provider` trait (async-trait): `id()`, `name()`, `capabilities()`, `required_key()`, `fetch(&DataRequest)`.
 - `ProviderRegistry`: providers ordered by priority per capability, skipping ones whose key is missing.
-- `DataService::query`: validate, resolve providers for `req.capability()`, try in order. Fall
-  through to the next provider on network / rate_limited / provider / parse errors; stop on
-  not_found, invalid_request, internal, missing_key. All fail → last error. With a store, a fresh stored copy short-circuits
-  this and successes are written back (see "Local store cache").
+- `DataService::query`: validate, resolve providers for `req.capability()`, try in order (see
+  "Provider selection"). With a store, a fresh stored copy short-circuits this and successes
+  are written back (see "Local store cache").
+
+## Provider selection
+Providers for a capability are tried in priority order (highest first; key-gated ones without
+a key are skipped).
+- Fall through to the next provider on network / rate_limited / provider / parse errors, and on
+  not_found. A provider that doesn't cover a symbol (e.g. a keyed source without `^GSPC`)
+  reports it as `not_found`, so a lower-priority source still gets the chance.
+- Stop at once on invalid_request, internal, missing_key.
+- Every provider failed with not_found → the FIRST provider's not_found. Any other mix of
+  fall-through failures → the last error.
 - `net::HttpClient::get(url, query) -> HttpResponse { status, body }`: errors only on transport
   failure or exhausted retries; 4xx bodies come back so providers can parse source error payloads.

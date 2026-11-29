@@ -1,5 +1,8 @@
 //! Cache reads and writes: one `cache_entries` row per request served, plus the bars / quote
-//! rows it covers. A repeat request is rebuilt from those rows with the entry's provenance.
+//! rows it covers. A repeat request is rebuilt from those rows with the entry's provenance, as
+//! long as the rows still carry exactly that provenance (see `build_response`).
+
+use std::collections::BTreeSet;
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use duckdb::{Connection, OptionalExt, params};
@@ -62,11 +65,14 @@ pub fn ttl_for(req: &DataRequest) -> Duration {
 pub(super) struct CacheEntry {
     pub first_ts: Option<i64>,
     pub last_ts: Option<i64>,
+    /// Distinct bars the entry stored; `None` for quotes and pre-v2 bars entries.
+    pub bar_count: Option<i64>,
     pub provenance: Provenance,
 }
 
 pub(super) fn load_entry(conn: &Connection, key: &str) -> HbtResult<Option<CacheEntry>> {
     type Raw = (
+        Option<i64>,
         Option<i64>,
         Option<i64>,
         String,
@@ -77,7 +83,7 @@ pub(super) fn load_entry(conn: &Connection, key: &str) -> HbtResult<Option<Cache
     );
     let raw: Option<Raw> = conn
         .query_row(
-            "SELECT first_ts, last_ts, source, epoch_us(fetched_at), epoch_us(as_of),
+            "SELECT first_ts, last_ts, bar_count, source, epoch_us(fetched_at), epoch_us(as_of),
                     delay_kind, delay_minutes
              FROM cache_entries WHERE request_key = ?",
             params![key],
@@ -90,6 +96,7 @@ pub(super) fn load_entry(conn: &Connection, key: &str) -> HbtResult<Option<Cache
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
+                    r.get(7)?,
                 ))
             },
         )
@@ -97,10 +104,11 @@ pub(super) fn load_entry(conn: &Connection, key: &str) -> HbtResult<Option<Cache
         .map_err(db_err("read cache entry"))?;
 
     raw.map(
-        |(first_ts, last_ts, source, fetched_at, as_of, delay_kind, delay_minutes)| {
+        |(first_ts, last_ts, bar_count, source, fetched_at, as_of, delay_kind, delay_minutes)| {
             Ok(CacheEntry {
                 first_ts,
                 last_ts,
+                bar_count,
                 provenance: Provenance {
                     source,
                     fetched_at: ts_from_micros(fetched_at, "fetched_at")?,
@@ -123,6 +131,9 @@ pub(super) fn load_entry(conn: &Connection, key: &str) -> HbtResult<Option<Cache
 ///   the same key is touched again in one transaction;
 /// - DuckDB rejects a single upsert that hits the same key twice, so the staging rows are
 ///   de-duplicated first (the last occurrence of a `ts` in the response wins).
+///
+/// Every upsert here only overwrites a row when the incoming `fetched_at` is not older, so a
+/// slow fetch that commits after a newer one can't roll the newer data back.
 const UPSERT_BARS_FROM_STAGING: &str = r#"
 INSERT INTO bars (symbol, "interval", ts, open, high, low, close, volume, adj_close,
                   source, fetched_at, as_of, delay_kind, delay_minutes)
@@ -145,6 +156,18 @@ ON CONFLICT (symbol, "interval", ts) DO UPDATE SET
     as_of = excluded.as_of,
     delay_kind = excluded.delay_kind,
     delay_minutes = excluded.delay_minutes
+WHERE excluded.fetched_at >= bars.fetched_at
+"#;
+
+/// Removes bars inside the response's window that the response no longer contains (the
+/// provider dropped or re-dated them), so a later read of this window doesn't serve rows this
+/// fetch would not have returned. Rows from a newer fetch are left alone, as in the upserts.
+/// Runs while `bars_staging` still holds the response.
+const DELETE_BARS_MISSING_FROM_STAGING: &str = r#"
+DELETE FROM bars
+WHERE symbol = ? AND "interval" = ? AND ts BETWEEN ? AND ?
+  AND fetched_at <= CAST(? AS TIMESTAMP)
+  AND ts NOT IN (SELECT ts FROM bars_staging)
 "#;
 
 const UPSERT_QUOTE: &str = r#"
@@ -170,20 +193,23 @@ ON CONFLICT (symbol) DO UPDATE SET
     as_of = excluded.as_of,
     delay_kind = excluded.delay_kind,
     delay_minutes = excluded.delay_minutes
+WHERE excluded.fetched_at >= quotes.fetched_at
 "#;
 
 const UPSERT_ENTRY: &str = r#"
 INSERT INTO cache_entries (request_key, capability, symbol, "interval", first_ts, last_ts,
-                           source, fetched_at, as_of, delay_kind, delay_minutes)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           bar_count, source, fetched_at, as_of, delay_kind, delay_minutes)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (request_key) DO UPDATE SET
     first_ts = excluded.first_ts,
     last_ts = excluded.last_ts,
+    bar_count = excluded.bar_count,
     source = excluded.source,
     fetched_at = excluded.fetched_at,
     as_of = excluded.as_of,
     delay_kind = excluded.delay_kind,
     delay_minutes = excluded.delay_minutes
+WHERE excluded.fetched_at >= cache_entries.fetched_at
 "#;
 
 impl Store {
@@ -198,7 +224,7 @@ impl Store {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(db_err("begin put"))?;
 
-        let (interval, first_ts, last_ts) = match (resp, req) {
+        let (interval, first_ts, last_ts, bar_count) = match (resp, req) {
             (DataResponse::Quote(env), DataRequest::Quote { symbol }) => {
                 let q = &env.data;
                 tx.execute(
@@ -225,7 +251,7 @@ impl Store {
                     ],
                 )
                 .map_err(db_err("upsert quote"))?;
-                (None, None, None)
+                (None, None, None, None)
             }
             (
                 DataResponse::Bars(env),
@@ -269,11 +295,29 @@ impl Store {
                     ],
                 )
                 .map_err(db_err("upsert bars"))?;
-                tx.execute("DELETE FROM bars_staging", [])
-                    .map_err(db_err("clear bars staging"))?;
                 let first = bars.iter().map(|b| b.ts).min();
                 let last = bars.iter().map(|b| b.ts).max();
-                (Some(interval.as_str()), first, last)
+                if let (Some(first), Some(last)) = (first, last) {
+                    tx.execute(
+                        DELETE_BARS_MISSING_FROM_STAGING,
+                        params![
+                            symbol,
+                            interval.as_str(),
+                            first,
+                            last,
+                            ts_value(prov.fetched_at)
+                        ],
+                    )
+                    .map_err(db_err("drop bars missing from response"))?;
+                }
+                tx.execute("DELETE FROM bars_staging", [])
+                    .map_err(db_err("clear bars staging"))?;
+                // Distinct, because duplicate ts in one response collapse to one row.
+                let count = bars.iter().map(|b| b.ts).collect::<BTreeSet<_>>().len();
+                let count = i64::try_from(count).map_err(|_| {
+                    HbtError::Internal(format!("store: bar count overflow: {count}"))
+                })?;
+                (Some(interval.as_str()), first, last, Some(count))
             }
             _ => {
                 return Err(HbtError::Internal(format!(
@@ -293,6 +337,7 @@ impl Store {
                 interval,
                 first_ts,
                 last_ts,
+                bar_count,
                 prov.source,
                 ts_value(prov.fetched_at),
                 opt_ts_value(prov.as_of),
@@ -307,7 +352,8 @@ impl Store {
 
     /// The stored response for `req` if it was fetched within `ttl_for(req)` of `now`, marked
     /// `cache_hit` and carrying the original source / fetched_at. `now` is a parameter so
-    /// tests (and callers) control the clock.
+    /// tests (and callers) control the clock. An entry stamped after `now` (the clock moved
+    /// back since) is stale: its age is unknown, and treating it as fresh would pin it forever.
     pub fn get_fresh(
         &self,
         req: &DataRequest,
@@ -317,33 +363,42 @@ impl Store {
         let Some(entry) = load_entry(&conn, &request_key(req))? else {
             return Ok(None);
         };
-        let fresh = entry
-            .provenance
-            .fetched_at
-            .checked_add_signed(ttl_for(req))
-            .is_some_and(|expires| expires > now);
+        let fetched_at = entry.provenance.fetched_at;
+        let fresh = fetched_at <= now
+            && fetched_at
+                .checked_add_signed(ttl_for(req))
+                .is_some_and(|expires| expires > now);
         if !fresh {
             return Ok(None);
         }
-        build_response(&conn, req, entry).map(Some)
+        build_response(&conn, req, entry)
     }
 
     /// The stored response for `req` regardless of age (for an offline fallback), marked
-    /// `cache_hit`. The provenance's `fetched_at` tells the caller how old it is.
+    /// `cache_hit`. The provenance's `fetched_at` tells the caller how old it is. Like
+    /// `get_fresh`, `None` if the entry's bars have since been changed by another request.
     pub fn get_any(&self, req: &DataRequest) -> HbtResult<Option<DataResponse>> {
         let conn = self.conn()?;
         match load_entry(&conn, &request_key(req))? {
-            Some(entry) => build_response(&conn, req, entry).map(Some),
+            Some(entry) => build_response(&conn, req, entry),
             None => Ok(None),
         }
     }
 }
 
+/// Rebuilds the response an entry describes, or `None` when the stored rows no longer match it.
+///
+/// `bars` is keyed by (symbol, interval, ts) and shared by every request key for that series,
+/// so another request (a 5d refresh under a 1y entry, or a different provider) may have
+/// replaced or removed rows inside this entry's window. The envelope carries one provenance
+/// for the whole series, so the rows are served only if every one still has exactly the
+/// entry's provenance and there are as many as the entry stored; anything else is a miss and
+/// the caller refetches.
 fn build_response(
     conn: &Connection,
     req: &DataRequest,
     entry: CacheEntry,
-) -> HbtResult<DataResponse> {
+) -> HbtResult<Option<DataResponse>> {
     match req {
         DataRequest::Quote { symbol } => {
             let quote = load_quote(conn, symbol)?.ok_or_else(|| {
@@ -352,23 +407,59 @@ fn build_response(
                     "store: cache entry for quote {symbol} has no quote row"
                 ))
             })?;
-            Ok(DataResponse::Quote(Envelope::new(quote, entry.provenance)))
+            Ok(Some(DataResponse::Quote(Envelope::new(
+                quote,
+                entry.provenance,
+            ))))
         }
         DataRequest::Bars {
             symbol, interval, ..
         } => {
-            let bars = match (entry.first_ts, entry.last_ts) {
+            let Some(expected) = entry.bar_count else {
+                return Ok(None);
+            };
+            let rows = match (entry.first_ts, entry.last_ts) {
                 (Some(first), Some(last)) => load_bars(conn, symbol, *interval, first, last)?,
                 _ => Vec::new(),
             };
-            Ok(DataResponse::Bars(Envelope::new(
+            let stamp = RowProvenance::of(&entry.provenance);
+            let consistent = i64::try_from(rows.len()).is_ok_and(|n| n == expected)
+                && rows.iter().all(|(_, p)| *p == stamp);
+            if !consistent {
+                return Ok(None);
+            }
+            Ok(Some(DataResponse::Bars(Envelope::new(
                 BarSeries {
                     symbol: symbol.clone(),
                     interval: *interval,
-                    bars,
+                    bars: rows.into_iter().map(|(bar, _)| bar).collect(),
                 },
                 entry.provenance,
-            )))
+            ))))
+        }
+    }
+}
+
+/// A row's provenance columns as stored, compared raw so no lossy conversion can make two
+/// different stamps look equal.
+#[derive(Debug, PartialEq, Eq)]
+struct RowProvenance {
+    source: String,
+    fetched_at_us: i64,
+    as_of_us: Option<i64>,
+    delay_kind: String,
+    delay_minutes: Option<i64>,
+}
+
+impl RowProvenance {
+    fn of(prov: &Provenance) -> Self {
+        let (delay_kind, delay_minutes) = delay_to_cols(prov.delay);
+        Self {
+            source: prov.source.clone(),
+            fetched_at_us: prov.fetched_at.timestamp_micros(),
+            as_of_us: prov.as_of.map(|t| t.timestamp_micros()),
+            delay_kind: delay_kind.to_owned(),
+            delay_minutes,
         }
     }
 }
@@ -379,25 +470,36 @@ fn load_bars(
     interval: Interval,
     first_ts: i64,
     last_ts: i64,
-) -> HbtResult<Vec<Bar>> {
+) -> HbtResult<Vec<(Bar, RowProvenance)>> {
     let mut stmt = conn
         .prepare(
-            r#"SELECT ts, open, high, low, close, volume, adj_close FROM bars
+            r#"SELECT ts, open, high, low, close, volume, adj_close,
+                      source, epoch_us(fetched_at), epoch_us(as_of), delay_kind, delay_minutes
+               FROM bars
                WHERE symbol = ? AND "interval" = ? AND ts BETWEEN ? AND ?
                ORDER BY ts"#,
         )
         .map_err(db_err("prepare bars read"))?;
     let rows = stmt
         .query_map(params![symbol, interval.as_str(), first_ts, last_ts], |r| {
-            Ok(Bar {
-                ts: r.get(0)?,
-                open: r.get(1)?,
-                high: r.get(2)?,
-                low: r.get(3)?,
-                close: r.get(4)?,
-                volume: r.get(5)?,
-                adj_close: r.get(6)?,
-            })
+            Ok((
+                Bar {
+                    ts: r.get(0)?,
+                    open: r.get(1)?,
+                    high: r.get(2)?,
+                    low: r.get(3)?,
+                    close: r.get(4)?,
+                    volume: r.get(5)?,
+                    adj_close: r.get(6)?,
+                },
+                RowProvenance {
+                    source: r.get(7)?,
+                    fetched_at_us: r.get(8)?,
+                    as_of_us: r.get(9)?,
+                    delay_kind: r.get(10)?,
+                    delay_minutes: r.get(11)?,
+                },
+            ))
         })
         .map_err(db_err("read bars"))?;
     rows.collect::<Result<Vec<_>, _>>()
@@ -690,6 +792,219 @@ mod tests {
         assert!(store.get_fresh(&bars_req("NOPE"), now).unwrap().is_none());
         assert!(store.get_fresh(&quote_req("NOPE"), now).unwrap().is_none());
         assert!(store.get_any(&bars_req("NOPE")).unwrap().is_none());
+    }
+
+    fn bars_req_range(symbol: &str, range: RangeKey) -> DataRequest {
+        DataRequest::Bars {
+            symbol: symbol.into(),
+            interval: Interval::D1,
+            span: Span::Range { range },
+        }
+    }
+
+    fn closes(resp: DataResponse) -> Vec<f64> {
+        let DataResponse::Bars(env) = resp else {
+            panic!("expected bars");
+        };
+        env.data.bars.iter().map(|b| b.close).collect()
+    }
+
+    #[test]
+    fn overlapping_request_key_makes_the_older_entry_a_miss() {
+        let store = Store::open_in_memory().unwrap();
+        let year = bars_req_range("AAPL", RangeKey::Y1);
+        let week = bars_req_range("AAPL", RangeKey::D5);
+        store
+            .put(
+                &bars_resp(
+                    "AAPL",
+                    vec![bar(100, 1.0), bar(200, 2.0), bar(300, 3.0)],
+                    provenance("yahoo", "2026-01-02T15:00:00Z"),
+                ),
+                &year,
+            )
+            .unwrap();
+        // A later, shorter request for the same series rewrites the rows the year shares.
+        store
+            .put(
+                &bars_resp(
+                    "AAPL",
+                    vec![bar(200, 20.0), bar(300, 30.0)],
+                    provenance("yahoo", "2026-01-02T15:30:00Z"),
+                ),
+                &week,
+            )
+            .unwrap();
+
+        let now = t("2026-01-02T15:45:00Z");
+        assert!(
+            store.get_fresh(&year, now).unwrap().is_none(),
+            "year entry would mix 15:00 and 15:30 rows under one provenance"
+        );
+        assert!(store.get_any(&year).unwrap().is_none());
+
+        let hit = store
+            .get_fresh(&week, now)
+            .unwrap()
+            .expect("week is intact");
+        assert_eq!(hit.provenance().fetched_at, t("2026-01-02T15:30:00Z"));
+        assert_eq!(closes(hit), [20.0, 30.0]);
+
+        // Refetching the year makes it consistent again (and the week, now overwritten, misses).
+        store
+            .put(
+                &bars_resp(
+                    "AAPL",
+                    vec![bar(100, 1.5), bar(200, 2.5), bar(300, 3.5)],
+                    provenance("yahoo", "2026-01-02T16:00:00Z"),
+                ),
+                &year,
+            )
+            .unwrap();
+        let now = t("2026-01-02T16:01:00Z");
+        assert_eq!(
+            closes(store.get_fresh(&year, now).unwrap().unwrap()),
+            [1.5, 2.5, 3.5]
+        );
+        assert!(store.get_fresh(&week, now).unwrap().is_none());
+    }
+
+    #[test]
+    fn rows_from_another_source_make_the_entry_a_miss() {
+        let store = Store::open_in_memory().unwrap();
+        let year = bars_req_range("AAPL", RangeKey::Y1);
+        let week = bars_req_range("AAPL", RangeKey::D5);
+        let at = "2026-01-02T15:00:00Z";
+        store
+            .put(
+                &bars_resp(
+                    "AAPL",
+                    vec![bar(100, 1.0), bar(200, 2.0)],
+                    provenance("yahoo", at),
+                ),
+                &year,
+            )
+            .unwrap();
+        // Same fetched_at and row count: only the source tells the rows apart.
+        store
+            .put(
+                &bars_resp("AAPL", vec![bar(200, 2.0)], provenance("finnhub", at)),
+                &week,
+            )
+            .unwrap();
+        assert!(store.get_any(&year).unwrap().is_none());
+        assert_eq!(
+            store.get_any(&week).unwrap().unwrap().provenance().source,
+            "finnhub"
+        );
+    }
+
+    #[test]
+    fn bars_a_newer_fetch_no_longer_returns_are_dropped() {
+        let store = Store::open_in_memory().unwrap();
+        let req = bars_req("AAPL");
+        store
+            .put(
+                &bars_resp(
+                    "AAPL",
+                    vec![bar(100, 1.0), bar(200, 2.0), bar(300, 3.0)],
+                    provenance("yahoo", "2026-01-02T15:00:00Z"),
+                ),
+                &req,
+            )
+            .unwrap();
+        store
+            .put(
+                &bars_resp(
+                    "AAPL",
+                    vec![bar(100, 1.0), bar(300, 3.0)],
+                    provenance("yahoo", "2026-01-02T16:00:00Z"),
+                ),
+                &req,
+            )
+            .unwrap();
+        assert_eq!(scalar_i64(&store, "SELECT count(*) FROM bars"), 2);
+        let hit = store
+            .get_fresh(&req, t("2026-01-02T16:00:01Z"))
+            .unwrap()
+            .expect("refetched entry is a hit");
+        assert_eq!(closes(hit), [1.0, 3.0]);
+    }
+
+    #[test]
+    fn older_bars_put_committing_last_does_not_roll_back() {
+        let store = Store::open_in_memory().unwrap();
+        let req = bars_req("AAPL");
+        let newer = bars_resp(
+            "AAPL",
+            vec![bar(100, 10.0), bar(200, 20.0)],
+            provenance("yahoo", "2026-01-02T16:00:00Z"),
+        );
+        store.put(&newer, &req).unwrap();
+        // The older fetch lacks ts 200; it must not delete the newer row either.
+        store
+            .put(
+                &bars_resp(
+                    "AAPL",
+                    vec![bar(100, 1.0), bar(300, 3.0)],
+                    provenance("yahoo", "2026-01-02T15:00:00Z"),
+                ),
+                &req,
+            )
+            .unwrap();
+        assert_eq!(
+            scalar_i64(
+                &store,
+                "SELECT count(*) FROM bars WHERE ts IN (100, 200)
+                 AND fetched_at = TIMESTAMP '2026-01-02 16:00:00'"
+            ),
+            2
+        );
+        assert_eq!(store.get_any(&req).unwrap(), Some(with_cache_hit(newer)));
+    }
+
+    #[test]
+    fn older_quote_put_committing_last_does_not_roll_back() {
+        let store = Store::open_in_memory().unwrap();
+        let req = quote_req("MSFT");
+        let newer = quote_resp("MSFT", 11.0, provenance("yahoo", "2026-01-02T15:01:00Z"));
+        store.put(&newer, &req).unwrap();
+        store
+            .put(
+                &quote_resp("MSFT", 10.0, provenance("yahoo", "2026-01-02T15:00:00Z")),
+                &req,
+            )
+            .unwrap();
+        assert_eq!(store.get_any(&req).unwrap(), Some(with_cache_hit(newer)));
+    }
+
+    #[test]
+    fn entry_fetched_in_the_future_is_stale() {
+        let store = Store::open_in_memory().unwrap();
+        let req = bars_req("AAPL");
+        store
+            .put(
+                &bars_resp(
+                    "AAPL",
+                    vec![bar(100, 1.0)],
+                    provenance("yahoo", "2026-01-02T16:00:00Z"),
+                ),
+                &req,
+            )
+            .unwrap();
+        // The clock moved back a minute after the fetch.
+        assert!(
+            store
+                .get_fresh(&req, t("2026-01-02T15:59:00Z"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .get_fresh(&req, t("2026-01-02T16:00:00Z"))
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

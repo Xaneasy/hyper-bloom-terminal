@@ -41,7 +41,8 @@ impl Store {
         let mut conn = self.conn()?;
         let entry = load_entry(&conn, &key)?.ok_or_else(|| {
             HbtError::NotFound(format!(
-                "nothing stored for {key}; fetch it first, then export"
+                "nothing stored for {key}: it was never fetched, or the local store could not \
+                 save it (see logs)"
             ))
         })?;
 
@@ -253,7 +254,10 @@ mod tests {
             .export(&bars_req("NOPE"), ExportFormat::Csv, &path)
             .unwrap_err();
         assert_eq!(err.kind(), "not_found");
-        assert!(err.message().contains("fetch it first"));
+        assert!(
+            err.message().contains("could not save it (see logs)"),
+            "{err}"
+        );
         assert!(!path.exists());
     }
 
