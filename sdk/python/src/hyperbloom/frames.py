@@ -21,6 +21,7 @@ def prov_row(p) -> dict:
 def bar_index(ts, interval) -> pd.DatetimeIndex:
     """Daily and longer: tz-naive UTC dates. Intraday: tz-aware UTC."""
     idx = pd.DatetimeIndex(pd.to_datetime(pd.Series(list(ts), dtype="int64"), unit="s", utc=True))
+    # shortcut: daily bars are dated by UTC of the session open, so exchanges ahead of UTC+10 (e.g. .AX in DST) show a day early; upgrade when the bars response carries the exchange time zone.
     return idx.tz_localize(None).normalize() if interval in DAILY else idx
 
 

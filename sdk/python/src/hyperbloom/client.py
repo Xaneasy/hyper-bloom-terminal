@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -23,7 +24,8 @@ def _discover(url, token):
     """args -> env -> api.json, per field."""
     url = url or os.environ.get("HBT_API_URL")
     token = token or os.environ.get("HBT_API_TOKEN")
-    if not (url and token):
+    from_file = not (url and token)
+    if from_file:
         path = app_data_dir() / "api.json"
         try:
             info = json.loads(path.read_text())
@@ -32,7 +34,14 @@ def _discover(url, token):
             raise NotRunningError(f"{path} not found: {_START}") from None
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise NotRunningError(f"cannot use {path} ({e!r}): {_START}") from None
-    return url.rstrip("/"), token
+    return url.rstrip("/"), token, from_file
+
+
+def iso_utc(ts) -> str:
+    """RFC 3339 with Z; naive values are taken as UTC (the API rejects offset-less times)."""
+    if ts.tzinfo is not None:
+        ts = ts.astimezone(timezone.utc)
+    return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _raise_for(r: httpx.Response):
@@ -46,19 +55,44 @@ def _raise_for(r: httpx.Response):
     raise err
 
 
+def _time_param(v):
+    if isinstance(v, datetime):  # pd.Timestamp is a datetime; plain dates keep YYYY-MM-DD
+        return iso_utc(v)
+    return v.isoformat() if hasattr(v, "isoformat") else v
+
+
 class Client:
     def __init__(self, url=None, token=None, *, timeout=30.0, transport=None):
-        url, token = _discover(url, token)
+        self._args = (url, token)
+        url, token, self._from_file = _discover(url, token)
         self._http = httpx.Client(
             base_url=url, headers={"Authorization": f"Bearer {token}"},
             timeout=timeout, transport=transport,
         )
 
-    def _send(self, method, path, **kw) -> httpx.Response:
+    def _reload(self) -> bool:
+        """The app writes a fresh token to api.json on every launch: re-read it once."""
+        if not self._from_file:
+            return False
         try:
-            r = self._http.request(method, path, **kw)
-        except httpx.ConnectError:
-            raise NotRunningError(f"cannot connect to {self._http.base_url}: {_START}") from None
+            url, token, _ = _discover(*self._args)
+        except NotRunningError:
+            return False
+        self._http.base_url = url
+        self._http.headers["Authorization"] = f"Bearer {token}"
+        return True
+
+    def _send(self, method, path, **kw) -> httpx.Response:
+        for retry in (True, False):
+            try:
+                r = self._http.request(method, path, **kw)
+            except httpx.ConnectError:
+                if retry and self._reload():
+                    continue
+                raise NotRunningError(f"cannot connect to {self._http.base_url}: {_START}") from None
+            if r.status_code == 401 and retry and self._reload():
+                continue
+            break
         if r.status_code >= 300:
             _raise_for(r)
         return r
@@ -86,7 +120,7 @@ class Client:
 
     def bars(self, symbol, interval="1d", range=None, start=None, end=None) -> dict:
         p = {"symbol": symbol, "interval": interval, "range": range, "start": start, "end": end}
-        p = {k: v.isoformat() if hasattr(v, "isoformat") else v for k, v in p.items() if v is not None}
+        p = {k: _time_param(v) for k, v in p.items() if v is not None}
         return self._send("GET", "/v1/bars", params=p).json()
 
     def sql(self, query: str, limit=None) -> dict:

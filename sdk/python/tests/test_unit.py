@@ -112,3 +112,46 @@ def test_bearer_header_sent():
 
     Client("http://h", "tok", transport=httpx.MockTransport(h)).health()
     assert seen["auth"] == "Bearer tok"
+
+
+def test_naive_datetime_sent_as_utc_z():
+    import datetime as d
+    seen = {}
+
+    def h(r):
+        seen.update(r.url.params)
+        return httpx.Response(200, json={})
+
+    c = Client("http://h", "t", transport=httpx.MockTransport(h))
+    c.bars("AAPL", start=d.datetime(2024, 1, 1), end=d.date(2024, 2, 1))
+    assert (seen["start"], seen["end"]) == ("2024-01-01T00:00:00Z", "2024-02-01")
+
+
+def _api_json_client(token_ok, explicit=None):
+    f = client_mod.app_data_dir() / "api.json"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"url": "http://h", "token": "old"}))
+    seen = []
+
+    def h(r):
+        seen.append(r.headers["authorization"])
+        ok = r.headers["authorization"] == f"Bearer {token_ok}"
+        return httpx.Response(200 if ok else 401, json={"kind": "unauthorized", "message": "no"})
+
+    args = ("http://h", explicit) if explicit else ()
+    return f, seen, Client(*args, transport=httpx.MockTransport(h))
+
+
+def test_stale_discovered_token_is_reloaded_once(clean):
+    f, seen, c = _api_json_client("new")
+    f.write_text(json.dumps({"url": "http://h", "token": "new"}))  # app restarted
+    c.health()
+    assert seen == ["Bearer old", "Bearer new"]
+
+
+def test_explicit_token_is_not_retried(clean):
+    f, seen, c = _api_json_client("new", explicit="mine")
+    f.write_text(json.dumps({"url": "http://h", "token": "new"}))
+    with pytest.raises(UnauthorizedError):
+        c.health()
+    assert seen == ["Bearer mine"]

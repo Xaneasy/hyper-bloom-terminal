@@ -125,7 +125,9 @@ fn start_api(app: &tauri::AppHandle, service: Arc<service::DataService>) {
             }
         };
         let token = api::discovery::new_token();
-        if let Err(e) = api::discovery::write_discovery(&dir, port, &token) {
+        // The bound port, not the configured one: port 0 means the OS picked.
+        let bound = listener.local_addr().map_or(port, |a| a.port());
+        if let Err(e) = api::discovery::write_discovery(&dir, bound, &token) {
             eprintln!("hbt api: could not write the discovery file ({e}); local API disabled");
             return;
         }

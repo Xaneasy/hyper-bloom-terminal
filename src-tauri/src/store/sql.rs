@@ -15,6 +15,8 @@ use crate::error::{HbtError, HbtResult};
 
 pub const DEFAULT_SQL_LIMIT: usize = 10_000;
 pub const MAX_SQL_LIMIT: usize = 100_000;
+/// Approximate cap on the serialized result size; the row cap alone lets wide rows balloon.
+const MAX_SQL_BYTES: usize = 64 * 1024 * 1024;
 
 /// Table functions that cannot reach outside the process.
 const ALLOWED_TABLE_FUNCTIONS: [&str; 3] = ["range", "generate_series", "unnest"];
@@ -43,6 +45,10 @@ impl Store {
     /// query blocks cache reads and writes; upgrade to a second read connection plus
     /// `duckdb_interrupt` if long queries start stalling panels.
     pub fn sql_readonly(&self, sql: &str, limit: usize) -> HbtResult<SqlResult> {
+        self.sql_capped(sql, limit, MAX_SQL_BYTES)
+    }
+
+    fn sql_capped(&self, sql: &str, limit: usize, max_bytes: usize) -> HbtResult<SqlResult> {
         let limit = limit.clamp(1, MAX_SQL_LIMIT);
         let sql = sql.trim().trim_end_matches(';').trim_end();
         let mut conn = self.conn()?;
@@ -60,12 +66,17 @@ impl Store {
         let mut stmt = tx.prepare(&capped).map_err(invalid)?;
         let mut rows = stmt.query([]).map_err(invalid)?;
         let mut out = Vec::new();
+        let (mut bytes, mut too_big) = (0, false);
         while let Some(row) = rows.next().map_err(invalid)? {
-            out.push(
-                (0..row.as_ref().column_count())
-                    .map(|i| row.get::<_, Value>(i).map(json_value).map_err(invalid))
-                    .collect::<HbtResult<Vec<_>>>()?,
-            );
+            let vals = (0..row.as_ref().column_count())
+                .map(|i| row.get::<_, Value>(i).map(json_value).map_err(invalid))
+                .collect::<HbtResult<Vec<_>>>()?;
+            bytes += vals.iter().map(|v| v.to_string().len()).sum::<usize>();
+            out.push(vals);
+            if bytes > max_bytes {
+                too_big = true;
+                break;
+            }
         }
         let stmt = rows.as_ref().ok_or_else(|| {
             HbtError::Internal("store: sql statement vanished after execution".into())
@@ -79,7 +90,7 @@ impl Store {
                 type_name: stmt.column_type(i).to_string(),
             })
             .collect();
-        let truncated = out.len() > limit;
+        let truncated = too_big || out.len() > limit;
         out.truncate(limit);
         Ok(SqlResult {
             columns,
@@ -284,6 +295,16 @@ mod tests {
             .unwrap();
         assert_eq!(big.rows.len(), MAX_SQL_LIMIT);
         assert!(big.truncated);
+    }
+
+    #[test]
+    fn rows_are_capped_by_size_too() {
+        let store = Store::open_in_memory().unwrap();
+        let sql = "SELECT repeat('x', 1000) FROM range(1000)";
+        let res = store.sql_capped(sql, 10_000, 10_000).unwrap();
+        assert!(res.truncated);
+        assert!(res.rows.len() < 100);
+        assert!(!store.sql_capped(sql, 10_000, usize::MAX).unwrap().truncated);
     }
 
     #[test]

@@ -4,6 +4,7 @@ import datetime
 import numpy as np
 import pandas as pd
 
+from .client import iso_utc as _iso
 from .frames import bar_index, convert
 
 _US = {"US", "UN", "UW", "UQ"}
@@ -65,10 +66,6 @@ def _utc_date(x) -> pd.Timestamp:
     if ts.tzinfo:
         ts = ts.tz_convert("UTC").tz_localize(None)
     return ts.normalize()
-
-
-def _iso(ts) -> str:
-    return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def make_span(start=None, end=None, range=None) -> dict:
