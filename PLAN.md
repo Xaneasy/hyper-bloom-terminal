@@ -3,7 +3,7 @@
 ## Status
 Mode: unattended
 Phase: build
-Current milestone: M2 — Workspace engine, store, Chart, pop-out (next)
+Current milestone: M2 — Workspace engine, store, Chart, pop-out (in progress)
 Branch: feat/v1-foundation
 Last updated: 2026-11-29
 
@@ -107,15 +107,15 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - [x] T1.6 Frontend foundation: design tokens (graphite + brushed silver), global CSS, typed ipc.ts, types.ts, Bubble/PanelHeader/ProvenanceBadge/EmptyState/ErrorState — files: src/theme/*, src/lib/{ipc.ts,types.ts}, src/components/* — (parallel: yes)
 - [x] T1.7 PanelDef registry {id,title,mnemonics,category,requiredCapabilities,emptyState,component,defaultParams,linkable,toRequest,toPython} + Quote (DES) panel in App; tests — files: src/panels/{registry.ts,index.ts}, src/panels/quote/*, src/App.tsx, src/panels/__tests__/* — (parallel: no, after T1.6)
 
-### M2: Workspace engine, store, Chart, pop-out (L) — done when: dockview holds Quote + Chart with split/resize/tab/maximize/drag; two named layouts survive restart; red link group drives both; a panel pops out to a second native window and stays linked; repeat bars fetch served from DuckDB (cache-hit badge); export writes CSV/Parquet/JSON — [todo]
-- [ ] T2.1 Store: DuckDB in app data, migrations, bars/quotes tables w/ provenance cols, TTL per capability, Appender upserts, range reads, export via COPY TO; tempfile tests — files: src-tauri/src/store/{mod.rs,schema.rs,cache.rs,export.rs}, src-tauri/Cargo.toml — (parallel: yes)
-- [ ] T2.2 Cache into DataService + `export_data` command (dialog plugin) — files: src-tauri/src/service.rs, src-tauri/src/commands/export.rs — (parallel: no, after T2.1)
-- [ ] T2.3 Workspace (dockview): Workspace, PanelHost, versioned layoutSchema {version,dockview,popouts} + migrate, defaultLayout, dockview.css on tokens; tests — files: src/workspace/* — (parallel: yes)
-- [ ] T2.4 Layout persistence (plugin-store): named layouts + debounced autosave behind an adapter, LayoutMenu; tests — files: src/workspace/{layoutStore.ts,LayoutMenu.tsx}, tests, package.json — (parallel: no, after T2.3)
-- [ ] T2.5 Link groups: zustand linkStore (red/green/blue/yellow), LinkChip; Rust LinkHub + `set_link_symbol` emitting `hbt://link-changed`; tests — files: src/state/*, src/components/LinkChip.tsx, src-tauri/src/windows/{mod.rs,link.rs} — (parallel: yes)
-- [ ] T2.6 Chart (GP): lightweight-charts v5 candles + volume, range/interval, indicators (SMA/EMA/RSI/Bollinger) as tested pure fns; TradingView attribution + NOTICE — files: src/panels/chart/*, NOTICE — (parallel: yes)
-- [ ] T2.7 Pop-out: async Rust `open_panel_window` → WebviewWindow `panel-<uuid>`, `?mode=popout&state=`, close event; capabilities `panel-*`; PopoutRoot; findings in RESEARCH.md — files: src-tauri/src/windows/popout.rs, src-tauri/capabilities/default.json, src/workspace/popout.ts, src/PopoutRoot.tsx, src/main.tsx, docs/RESEARCH.md — (parallel: yes)
-- [ ] T2.8 Wiring — files: lib.rs, panels/index.ts, App.tsx, defaultLayout.ts — (parallel: no)
+### M2: Workspace engine, store, Chart, pop-out (L) — done when: dockview holds Quote + Chart with split/resize/tab/maximize/drag; two named layouts survive restart; red link group drives both; a panel pops out to a second native window and stays linked; repeat bars fetch served from DuckDB (cache-hit badge); export writes CSV/Parquet/JSON — [in progress]
+- [x] T2.1 Store: DuckDB in app data, migrations, bars/quotes tables w/ provenance cols, TTL per capability, Appender upserts, range reads, export via COPY TO; tempfile tests — files: src-tauri/src/store/{mod.rs,schema.rs,cache.rs,export.rs}, src-tauri/Cargo.toml — (parallel: yes)
+- [x] T2.2 Cache into DataService + `export_data` command (dialog plugin) — files: src-tauri/src/service.rs, src-tauri/src/commands/export.rs — (parallel: no, after T2.1)
+- [x] T2.3 Workspace (dockview): Workspace, PanelHost, versioned layoutSchema {version,dockview,popouts} + migrate, defaultLayout, dockview.css on tokens; tests — files: src/workspace/* — (parallel: yes)
+- [x] T2.4 Layout persistence (plugin-store): named layouts + debounced autosave behind an adapter, LayoutMenu; tests — files: src/workspace/{layoutStore.ts,LayoutMenu.tsx}, tests, package.json — (parallel: no, after T2.3)
+- [x] T2.5 Link groups: zustand linkStore (red/green/blue/yellow), LinkChip; Rust LinkHub + `set_link_symbol` emitting `hbt://link-changed`; tests — files: src/state/*, src/components/LinkChip.tsx, src-tauri/src/windows/{mod.rs,link.rs} — (parallel: yes)
+- [x] T2.6 Chart (GP): lightweight-charts v5 candles + volume, range/interval, indicators (SMA/EMA/RSI/Bollinger) as tested pure fns; TradingView attribution + NOTICE — files: src/panels/chart/*, NOTICE — (parallel: yes)
+- [x] T2.7 Pop-out: async Rust `open_panel_window` → WebviewWindow `panel-<uuid>`, `?mode=popout&state=`, close event; capabilities `panel-*`; PopoutRoot; findings in RESEARCH.md — files: src-tauri/src/windows/popout.rs, src-tauri/capabilities/default.json, src/workspace/popout.ts, src/PopoutRoot.tsx, src/main.tsx, docs/RESEARCH.md — (parallel: yes)
+- [x] T2.8 Wiring — files: lib.rs, panels/index.ts, App.tsx, defaultLayout.ts, workspace/{GroupActions,Workspace,popoutSession}.ts(x) — (parallel: no)
 
 ### M3: Command palette, Settings + keys, Watchlist, plug-in empty states (M) — done when: Cmd/Ctrl+K "AAPL chart", "AAPL GP", "AAPL US Equity DES" open the right linked panel; a Finnhub key saved in Settings appears in Keychain and no command returns it (test); key add/remove updates empty states live; EDGAR contact persists; Watchlist shows real quotes; 6 plug-in panels show documented empty states — [todo]
 - [ ] T3.1 Palette parser (tickers incl. "AAPL US Equity", keywords, mnemonics, `<GO>`), ranked actions; table tests — files: src/palette/parse.ts, tests — (parallel: yes)
@@ -255,6 +255,18 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
   (Finnhub) sits above Yahoo, a symbol Finnhub doesn't cover (^GSPC, EURUSD=X) never reaches Yahoo. —
   recommendation: before M3, let `not_found` (and provider-specific "unsupported" errors) fall through and return
   the first provider's not_found if all fail. Needs your OK because it changes CONTRACTS.md.
+
+- 2026-11-29 M2 note: adding tauri-plugin-dialog 2.8.4 made cargo resolve tauri 2.12.7 (was 2.13.0). Still Tauri 2;
+  no action unless a 2.13-only API is needed.
+- 2026-11-29 M2 note: duckdb gets the `parquet` + `json` crate features (compiled in, so exports work offline).
+  Same approved crate, no new dependency.
+- 2026-11-29 M2 note: installed `dockview` 8.10 is the vanilla package (no DockviewReact; React bindings are the
+  separate, unapproved `dockview-react`). Workspace uses `createDockview` + React portals instead (same approach the
+  official bindings use). Approve `dockview-react` only if the portal bridge becomes a maintenance problem.
+- 2026-11-29 M2 decisions: store open failure → in-memory store for the session (logged), never blocks startup;
+  store read/write errors never fail a query (logged); export dialog opens in Rust (no `dialog:*` permission for
+  the webview); JSON export is NDJSON saved as `.jsonl`; export of an uncached request fetches first and does not
+  fall back to stale data offline (M10 T10.3 can revisit).
 
 ## Deferred
 - M1 review: no hook-level tests for useDataQuery's effect (timer scheduling, cleanup, refetch). Needs a DOM test

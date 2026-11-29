@@ -34,3 +34,11 @@ Findings from docs-researcher. "Unverified" items must be re-checked live before
 - Quants mostly hit Bloomberg via Python wrappers (xbbg) using `bdp`/`bdh`/`bdib`; mirroring those call shapes eases migration.
 - Pain points: opaque per-terminal download limits, data can't leave the PC, painful SDK install, wrapper churn.
 - Wanted: point-in-time data, provenance, Parquet + DuckDB/Polars local stores, reproducibility.
+
+## Pop-out findings (M2 T2.7)
+- **Approach: our own Tauri `WebviewWindow` per popped-out panel, not dockview's `window.open` popout.** Inside Tauri, `window.open` gives us no window we control: no label (so no capability scoping), no reliable close event, and no placement through Tauri APIs. dockview's popout also needs same-origin DOM access to the child window, which a separate webview can't give it. A real window behaves like any other OS window on a second monitor.
+- Rust creates the window in an **async** command (`windows::popout::open_panel_window`) with label `panel-<uuid>` and URL `index.html?mode=popout&id=<label>`. `main.tsx` picks `PopoutRoot` from the query string. Tauri joins `WebviewUrl::App` paths onto the app URL, so the query string survives in dev and in the bundle.
+- Panel state lives in a Rust `PopoutRegistry` (JSON, max 64 KiB), not in the URL. That avoids escaping and length limits, and a reload (Cmd+R) can fetch it again with `get_popout_state`, which leaves the entry in place on purpose. The pop-out sends changes with `update_popout_state`, and Rust forwards them to main as `hbt://popout-updated`.
+- Close is detected with the window's own `WindowEvent::Destroyed`, not `CloseRequested` (which can still be cancelled). Rust drops the registry entry and emits `hbt://popout-closed {label, state}` to main so it can re-dock or forget the panel.
+- Linking: the Rust `LinkHub` owns link groups and broadcasts `hbt://link-changed` with `app.emit`, so main and every pop-out apply the same change. Each window loads `get_link_state` on boot. Caveat: Tauri 2 delivers `emit_to("main", ...)` to every JS listener registered with the default `Any` target, whichever window it is in, so only main should subscribe to the pop-out events.
+- Capabilities: `"windows": ["main", "panel-*"]`. We don't need `core:webview:allow-create-webview-window` or `core:window:allow-create`, because JS never creates windows.
