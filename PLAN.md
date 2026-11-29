@@ -3,7 +3,7 @@
 ## Status
 Mode: unattended
 Phase: build
-Current milestone: M2 — Workspace engine, store, Chart, pop-out (in progress: built + pushed at addfb26; review must be re-run)
+Current milestone: M3 — Command palette, Settings + keys, Watchlist, plug-in empty states
 Branch: feat/v1-foundation
 Last updated: 2026-11-29
 
@@ -107,7 +107,7 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - [x] T1.6 Frontend foundation: design tokens (graphite + brushed silver), global CSS, typed ipc.ts, types.ts, Bubble/PanelHeader/ProvenanceBadge/EmptyState/ErrorState — files: src/theme/*, src/lib/{ipc.ts,types.ts}, src/components/* — (parallel: yes)
 - [x] T1.7 PanelDef registry {id,title,mnemonics,category,requiredCapabilities,emptyState,component,defaultParams,linkable,toRequest,toPython} + Quote (DES) panel in App; tests — files: src/panels/{registry.ts,index.ts}, src/panels/quote/*, src/App.tsx, src/panels/__tests__/* — (parallel: no, after T1.6)
 
-### M2: Workspace engine, store, Chart, pop-out (L) — done when: dockview holds Quote + Chart with split/resize/tab/maximize/drag; two named layouts survive restart; red link group drives both; a panel pops out to a second native window and stays linked; repeat bars fetch served from DuckDB (cache-hit badge); export writes CSV/Parquet/JSON — [in progress]
+### M2: Workspace engine, store, Chart, pop-out (L) — done when: dockview holds Quote + Chart with split/resize/tab/maximize/drag; two named layouts survive restart; red link group drives both; a panel pops out to a second native window and stays linked; repeat bars fetch served from DuckDB (cache-hit badge); export writes CSV/Parquet/JSON — [done]
 - [x] T2.1 Store: DuckDB in app data, migrations, bars/quotes tables w/ provenance cols, TTL per capability, Appender upserts, range reads, export via COPY TO; tempfile tests — files: src-tauri/src/store/{mod.rs,schema.rs,cache.rs,export.rs}, src-tauri/Cargo.toml — (parallel: yes)
 - [x] T2.2 Cache into DataService + `export_data` command (dialog plugin) — files: src-tauri/src/service.rs, src-tauri/src/commands/export.rs — (parallel: no, after T2.1)
 - [x] T2.3 Workspace (dockview): Workspace, PanelHost, versioned layoutSchema {version,dockview,popouts} + migrate, defaultLayout, dockview.css on tokens; tests — files: src/workspace/* — (parallel: yes)
@@ -214,7 +214,7 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 
 ## Checkpoints
 - M1 build: b76f329 — M1 reviewed: 4d02d1f
-- M2 build: addfb26 — M2 recovered fixes (uncommitted work from a lost run, gate green): 59cb3ec
+- M2 build: addfb26 — M2 recovered fixes: 59cb3ec — M2 reviewed: 2c3dc82
 
 ## Autonomy (filled in during prep, 2026-11-29)
 - Approved dependencies: the shortlist in docs/RESEARCH.md + every item under "Dependencies by milestone"
@@ -294,6 +294,16 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
   clicks, old pop-outs don't close on layout load). High: `store:default` lets any webview read/write any path.
   Medium: failed layout load wipes autosave; optimistic link not rolled back; export may serve stale entry.
   Low: pop-out state update race, flush in-flight race, unused JS dialog package. Two coders fixing in parallel.
+- 2026-11-29 M2 r1 fixes committed dd413a7 (gate green: 470 vitest, 198 cargo). Review r2: CLEAN (no Critical/High).
+  Fixing its Medium (plugin-store `store://change` broadcasts layouts to every webview → direct atomic
+  layouts.json) and 3 Lows (failed save still applied in memory, legacy keys with control chars, caller-only
+  update_popout_state, A-then-B link rollback).
+- 2026-11-29 M2 done (2c3dc82): DuckDB cache + export, dockview workspace with named layouts, link groups, Chart (GP),
+  native pop-outs. Review caught missing window-destroy permission, store plugin path/broadcast leaks (layouts now
+  Rust-owned atomic file), stale export, link rollback, pop-out update races. Gate: 486 vitest, 206 cargo.
+  Morning visual checks: `npm run tauri dev` → split/tab/maximize/drag Quote + Chart; save two named layouts,
+  restart, both load; red link drives both; pop out the Chart, change ticker in main, pop-out follows; close
+  main once (single click quits, pop-outs close); reopen a chart range → cache-hit badge.
 - 2026-11-29 Recovery: iCloud evicted the Desktop copy (38 GB of build output filled the disk; a stray
   src-tauri/target came from cargo run at the repo root). Repo re-cloned to ~/Developer/hyper-bloom-terminal
   (symlinked from claude-dev/projects). The unpushed M2 review findings and the partial fixes from 3 fix agents
