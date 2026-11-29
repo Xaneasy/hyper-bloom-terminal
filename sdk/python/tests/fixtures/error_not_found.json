@@ -1,0 +1,13 @@
+{
+  "body": {
+    "kind": "not_found",
+    "message": "yahoo: ZZZZNOTREAL: No data found, symbol may be delisted",
+    "retryable": false
+  },
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/v1/quote?symbol=ZZZZNOTREAL"
+  },
+  "status": 404
+}

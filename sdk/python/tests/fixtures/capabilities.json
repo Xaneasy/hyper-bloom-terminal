@@ -1,0 +1,34 @@
+{
+  "body": [
+    {
+      "available": true,
+      "capability": "quote",
+      "providers": [
+        {
+          "id": "yahoo",
+          "key_present": true,
+          "name": "Yahoo Finance (unofficial)",
+          "needs_key": null
+        }
+      ]
+    },
+    {
+      "available": true,
+      "capability": "bars",
+      "providers": [
+        {
+          "id": "yahoo",
+          "key_present": true,
+          "name": "Yahoo Finance (unofficial)",
+          "needs_key": null
+        }
+      ]
+    }
+  ],
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/v1/capabilities"
+  },
+  "status": 200
+}

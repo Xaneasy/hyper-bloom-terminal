@@ -1,0 +1,36 @@
+{
+  "body": {
+    "data": {
+      "change": 2.9600000000000364,
+      "change_pct": 0.8324427695596031,
+      "currency": "USD",
+      "day_high": 359.5,
+      "day_low": 355.64,
+      "exchange": "NasdaqGS",
+      "market_time": "2026-11-27T18:00:01Z",
+      "name": "Apple Inc.",
+      "open": 358.44000244140625,
+      "prev_close": 355.58,
+      "price": 358.54,
+      "symbol": "AAPL",
+      "volume": 22683910.0
+    },
+    "kind": "quote",
+    "provenance": {
+      "as_of": "2026-11-27T18:00:01Z",
+      "cache_hit": false,
+      "delay": {
+        "kind": "delayed",
+        "minutes": null
+      },
+      "fetched_at": "2026-11-29T18:19:07.635699Z",
+      "source": "yahoo"
+    }
+  },
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/v1/quote?symbol=AAPL"
+  },
+  "status": 200
+}

@@ -1,0 +1,51 @@
+{
+  "body": {
+    "columns": [
+      {
+        "name": "symbol",
+        "type": "Utf8"
+      },
+      {
+        "name": "interval",
+        "type": "Utf8"
+      },
+      {
+        "name": "n",
+        "type": "Int64"
+      },
+      {
+        "name": "first_ts",
+        "type": "Int64"
+      },
+      {
+        "name": "last_ts",
+        "type": "Int64"
+      }
+    ],
+    "rows": [
+      [
+        "AAPL",
+        "1d",
+        251,
+        1764340200,
+        1795789800
+      ],
+      [
+        "AAPL",
+        "5m",
+        43,
+        1795789800,
+        1795802400
+      ]
+    ],
+    "truncated": false
+  },
+  "request": {
+    "body": {
+      "sql": "SELECT symbol, \"interval\", count(*) AS n, min(ts) AS first_ts, max(ts) AS last_ts FROM bars GROUP BY 1, 2 ORDER BY 2"
+    },
+    "method": "POST",
+    "path": "/v1/sql"
+  },
+  "status": 200
+}
