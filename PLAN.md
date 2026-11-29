@@ -207,6 +207,9 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - Store access: SDK via `hbt.sql()` over the local API + Parquet mirror written on demand and at app exit.
 - EDGAR contact email asked on first run (plugin-store, not secret); EDGAR panels show "set contact email" until set.
 - Local API: port 8765 (configurable), fresh token per launch in `<app data>/api.json` (0600), read by the SDK.
+- Provider fall-through (approved 2026-11-29): `not_found` and provider "unsupported symbol" errors fall
+  through to the next provider; if every provider fails that way, return the FIRST provider's not_found.
+  Update docs/CONTRACTS.md + service tests. Do this as part of the M2 review fixes, before M3.
 - All listed dependencies (shortlist + [NEW]) approved. ts-rs not used in v1.
 
 ## Checkpoints
@@ -244,11 +247,6 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
     `cargo build`. List visual checks needed ("open app, confirm X") in the Log for the morning.
 
 ## Blockers
-- 2026-11-29 M1 review (contract decision): `not_found` stops DataService fall-through. Once a keyed provider
-  (Finnhub) sits above Yahoo, a symbol Finnhub doesn't cover (^GSPC, EURUSD=X) never reaches Yahoo. —
-  recommendation: before M3, let `not_found` (and provider-specific "unsupported" errors) fall through and return
-  the first provider's not_found if all fail. Needs your OK because it changes CONTRACTS.md.
-
 - 2026-11-29 M2 note: adding tauri-plugin-dialog 2.8.4 made cargo resolve tauri 2.12.7 (was 2.13.0). Still Tauri 2;
   no action unless a 2.13-only API is needed.
 - 2026-11-29 M2 note: duckdb gets the `parquet` + `json` crate features (compiled in, so exports work offline).
