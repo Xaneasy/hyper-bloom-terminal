@@ -2,8 +2,8 @@
 
 ## Status
 Mode: unattended
-Phase: build
-Current milestone: M4 — Local API + Python SDK
+Phase: blocked
+Current milestone: M5 — Markets breadth via Yahoo (not started; planned stop)
 Branch: feat/v1-foundation
 Last updated: 2026-11-30
 
@@ -101,13 +101,7 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 ### M2: Workspace engine, store, Chart, pop-out — [done] (tasks in PLAN-archive.md)
 ### M3: Command palette, Settings + keys, Watchlist, plug-in empty states — [done] (tasks in PLAN-archive.md)
 
-### M4: Local API + Python SDK (L) — done when: with the app running, `pip install -e sdk/python` works; `hbt.bdh("AAPL","close",start,end)` equals the Chart panel data (pytest -m live); bdp, bdib, `hbt.sql()` work; no-token → 401; "Copy as Python" from Quote/Chart/Watchlist runs as-is — [in progress]
-- [x] T4.1 axum API on 127.0.0.1:port, per-launch token in `<app data>/api.json` (0600), bearer auth (constant-time), /v1/health, /capabilities, /query, /bars, /quote, /sql, /export; tower tests — files: src-tauri/src/api/* — (parallel: yes)
-- [x] T4.2 Read-only SQL (SELECT/WITH only, external access off, row cap); tests — files: src-tauri/src/store/sql.rs — (parallel: yes)
-- [x] T4.3 SDK `hyperbloom`: client (discovery), blp.py (bdp/bdh/bdib, xbbg ticker parsing, PX_LAST aliases), modern.py, frames.py (pandas/polars + provenance), errors — files: sdk/python/* — (parallel: yes)
-- [x] T4.4 SDK tests (MockTransport + recorded API fixtures, live marker) — files: sdk/python/tests/*, scripts/record_sdk_fixtures.sh (cargo ignored test replays recorded Yahoo fixtures through the real API) — (parallel: no, after T4.1+T4.3)
-- [x] T4.5 PanelMenu: export + Copy as Python; python.ts builders; snapshot tests — files: src/lib/python.ts, src/components/PanelMenu.tsx, panel defs — (parallel: yes)
-- [x] T4.6 Wiring (spawn API, port setting, pytest in check.sh, README SDK section) — (parallel: no)
+### M4: Local API + Python SDK — [done] (tasks in PLAN-archive.md)
 
 ### M5: Markets breadth via Yahoo (M) — done when: WEI, MOST, WCRS, Commodities/Futures, IMAP show real delayed-labelled data; crumb session recovers from invalid crumb (test); default layout has Market overview + Movers; SDK reaches new datasets — [todo]
 - [ ] T5.1 Yahoo cookie+crumb session w/ refresh — files: src-tauri/src/providers/yahoo/session.rs — (parallel: yes)
@@ -191,7 +185,7 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - M1 build: b76f329 — M1 reviewed: 4d02d1f
 - M2 build: addfb26 — M2 recovered fixes: 59cb3ec — M2 reviewed: 2c3dc82
 - M3 build: a522599 — M3 reviewed: 55cabcb
-- M4 build: e0df88e
+- M4 build: e0df88e — M4 reviewed: 4a9be53
 
 ## Autonomy (filled in during prep, 2026-11-29)
 - Approved dependencies: the shortlist in docs/RESEARCH.md + every item under "Dependencies by milestone"
@@ -225,6 +219,7 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
     `cargo build`. List visual checks needed ("open app, confirm X") in the Log for the morning.
 
 ## Blockers
+- 2026-11-30 Planned stop after M4 for user review (Autonomy: run through M4). Recommendation: review, then set Phase: build to start M5.
 - 2026-11-29 M2 note: adding tauri-plugin-dialog 2.8.4 made cargo resolve tauri 2.12.7 (was 2.13.0). Still Tauri 2;
   no action unless a 2.13-only API is needed.
 - 2026-11-29 M2 note: duckdb gets the `parquet` + `json` crate features (compiled in, so exports work offline).
@@ -238,6 +233,9 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
   fall back to stale data offline (M10 T10.3 can revisit).
 
 ## Deferred
+- M4 review: daily bars dated by UTC of session open (exchanges ahead of UTC+10 show a day early); use exchange tz when bars carry it (`shortcut:` in frames.py).
+- M4 review: /v1/sql relies on the AST allow-list only; add a second connection with enable_external_access=false + lock_configuration (also removes store-mutex stall). Built-in views (duckdb_databases) leak the store path.
+- M4 review: api_port 0 fix (discovery uses bound port) has no test; needs an AppHandle-free seam.
 - M1 review: no hook-level tests for useDataQuery's effect (timer scheduling, cleanup, refetch). Needs a DOM test
   env (jsdom + @testing-library/react), not on the approved list; pure reducer/poll-decision fns are tested.
 - M1 review: Yahoo fallback "open" uses the first surviving bar even if the 09:30 bar was null. Check against
@@ -266,6 +264,7 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - In-app scripting / backtest panel — biggest effort, quants already do this in Python via the SDK.
 
 ## Log
+- 2026-11-30 M4 done (4a9be53): review r1 no Critical/High; fixed Mediums: SDK re-reads api.json on 401/connect error after app restart, naive datetimes sent as UTC Z, discovery writes bound port, /v1/sql 64 MiB byte cap. Gate green (648 vitest, ~306 cargo, 50 pytest). Morning checks: `npm run tauri dev`, then `pip install -e sdk/python` and `pytest -m live` (bdh == Chart, bdp, bdib, sql, no-token 401); PanelMenu → Copy as Python on Quote/Chart/Watchlist, paste into python and run; export CSV/Parquet/JSON.
 - 2026-11-30 M4 build (e0df88e): axum API + read-only SQL (json_serialize_sql AST check), SDK (47 pytest from recorded fixtures), PanelMenu export/Copy as Python, wiring. Gate green (648 vitest, ~300 cargo, 47 pytest). Review r1 next.
 - 2026-11-30 M3 done (55cabcb): review r1 High = 50-symbol quote batch starved the Yahoo limiter (now cap 3 in flight + test); Mediums fixed: watchlist kept rows across edits + error rows, short/Bloomberg tickers (C, T, ON US Equity), plug-in panels read list_plugins, single keychain read per key. r2 clean. Gate: ~640 vitest, 260 cargo. `graphify update .` not allowlisted in -p mode (graph stale). Morning visual checks: Cmd+K "AAPL chart"/"AAPL GP"/"AAPL US Equity DES"; Settings → save a Finnhub key (Keychain Access shows com.hyperbloom.terminal), remove it; EDGAR contact persists across restart; Watchlist real quotes, row click drives Chart/Quote; open the 6 plug-in panels (IB, EMSX, L2, WIRE, BOND, ESG).
 - 2026-11-30 M3 build (a522599): finished partial run (Quotes batch via per-symbol Quote, keychain SecretStore, settings.json, list_plugins, cmdk palette, Settings/Watchlist/6 plug-in panels, docs/PLUGINS.md). Gate green (609 vitest, 266 cargo). Review r1 next.

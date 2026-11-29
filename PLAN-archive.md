@@ -34,3 +34,12 @@ Finished milestone task lists and old log lines, moved out of PLAN.md.
 - [x] T3.7 Wiring (Quotes variant, palette mount, default layout) — (parallel: no)
 
 
+
+### M4: Local API + Python SDK (L) — done when: with the app running, `pip install -e sdk/python` works; `hbt.bdh("AAPL","close",start,end)` equals the Chart panel data (pytest -m live); bdp, bdib, `hbt.sql()` work; no-token → 401; "Copy as Python" from Quote/Chart/Watchlist runs as-is — [done]
+- [x] T4.1 axum API on 127.0.0.1:port, per-launch token in `<app data>/api.json` (0600), bearer auth (constant-time), /v1/health, /capabilities, /query, /bars, /quote, /sql, /export; tower tests — files: src-tauri/src/api/* — (parallel: yes)
+- [x] T4.2 Read-only SQL (SELECT/WITH only, external access off, row cap); tests — files: src-tauri/src/store/sql.rs — (parallel: yes)
+- [x] T4.3 SDK `hyperbloom`: client (discovery), blp.py (bdp/bdh/bdib, xbbg ticker parsing, PX_LAST aliases), modern.py, frames.py (pandas/polars + provenance), errors — files: sdk/python/* — (parallel: yes)
+- [x] T4.4 SDK tests (MockTransport + recorded API fixtures, live marker) — files: sdk/python/tests/*, scripts/record_sdk_fixtures.sh (cargo ignored test replays recorded Yahoo fixtures through the real API) — (parallel: no, after T4.1+T4.3)
+- [x] T4.5 PanelMenu: export + Copy as Python; python.ts builders; snapshot tests — files: src/lib/python.ts, src/components/PanelMenu.tsx, panel defs — (parallel: yes)
+- [x] T4.6 Wiring (spawn API, port setting, pytest in check.sh, README SDK section) — (parallel: no)
+
