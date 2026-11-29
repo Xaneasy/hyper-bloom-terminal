@@ -1,5 +1,11 @@
 import type { PanelDef } from "../registry";
-import { chartPython, chartRequest, DEFAULT_CHART_PARAMS, type ChartParams } from "./params";
+import {
+  chartPython,
+  chartRequest,
+  DEFAULT_CHART_PARAMS,
+  parseChartParams,
+  type ChartParams,
+} from "./params";
 import { ChartPanel } from "./ChartPanel";
 
 export const chartPanel: PanelDef<ChartParams> = {
@@ -14,6 +20,7 @@ export const chartPanel: PanelDef<ChartParams> = {
   },
   component: ChartPanel,
   defaultParams: DEFAULT_CHART_PARAMS,
+  parseParams: parseChartParams,
   linkable: true,
   toRequest: chartRequest,
   toPython: chartPython,
@@ -37,6 +44,7 @@ export {
   INDICATOR_PRESETS,
   indicatorId,
   isValidCombo,
+  parseChartParams,
   RANGES,
   toggleIndicator,
 } from "./params";

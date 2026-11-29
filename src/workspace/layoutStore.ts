@@ -38,6 +38,8 @@ export const MAX_LAYOUT_NAME_LENGTH = 40;
 
 const CURRENT_KEY = "current";
 const NAMED_PREFIX = "named:";
+/** Copies of an autosave slot we could not use, kept before autosave may overwrite it. */
+export const CURRENT_BACKUP_PREFIX = "current.unreadable-";
 
 /** Trims and checks a user-entered layout name; throws with a message fit for the UI. */
 export function normalizeLayoutName(raw: string): string {
@@ -56,9 +58,28 @@ export interface LayoutStore {
   /** Null when the stored value is unreadable or from an unsupported version. Throws if missing. */
   loadNamed(name: string): Promise<LayoutFile | null>;
   deleteNamed(name: string): Promise<void>;
-  /** The autosave slot. Null on first run or when the stored value is unreadable. */
-  loadCurrent(): Promise<LayoutFile | null>;
+  /**
+   * The autosave slot. An unreadable value (garbage, or from a newer app version) is copied to
+   * a backup key first, so the next autosave can't destroy it. Throws if the read or the
+   * backup fails; the caller must then not autosave.
+   */
+  loadCurrent(): Promise<CurrentLayout>;
   saveCurrent(layout: LayoutFile): Promise<void>;
+  /**
+   * Copies the autosave slot as stored to a backup key, e.g. when it parsed but could not be
+   * applied. Resolves to the backup key, or null when the slot is empty.
+   */
+  backupCurrent(): Promise<string | null>;
+}
+
+export type CurrentLayout =
+  | { status: "absent" }
+  | { status: "ok"; layout: LayoutFile }
+  | { status: "unreadable"; backupKey: string };
+
+export interface LayoutStoreOptions {
+  /** Clock for backup key timestamps; injectable for tests. */
+  now?: () => Date;
 }
 
 function reason(e: unknown): string {
@@ -74,11 +95,33 @@ async function attempt<T>(what: string, run: () => Promise<T>): Promise<T> {
   }
 }
 
-export function createLayoutStore(backend: LayoutBackend): LayoutStore {
+export function createLayoutStore(
+  backend: LayoutBackend,
+  { now = () => new Date() }: LayoutStoreOptions = {},
+): LayoutStore {
   const write = async (key: string, value: unknown) => {
     await backend.set(key, value);
     await backend.save();
   };
+
+  const backup = (raw: unknown) =>
+    attempt("back up the unreadable layout", async () => {
+      // The same bad value is seen on every launch until autosave replaces it; keep one copy.
+      const same = JSON.stringify(raw);
+      for (const key of await backend.keys()) {
+        if (
+          key.startsWith(CURRENT_BACKUP_PREFIX) &&
+          JSON.stringify(await backend.get(key)) === same
+        ) {
+          return key;
+        }
+      }
+      const key = CURRENT_BACKUP_PREFIX + now().toISOString();
+      await write(key, raw);
+      return key;
+    });
+
+  const readCurrent = () => attempt("load the last layout", () => backend.get(CURRENT_KEY));
 
   return {
     listNamed: () =>
@@ -112,21 +155,38 @@ export function createLayoutStore(backend: LayoutBackend): LayoutStore {
     },
 
     async loadCurrent() {
-      const raw = await attempt("load the last layout", () => backend.get(CURRENT_KEY));
-      return raw === undefined ? null : migrateLayout(raw);
+      const raw = await readCurrent();
+      if (raw === undefined) return { status: "absent" };
+      const layout = migrateLayout(raw);
+      if (layout) return { status: "ok", layout };
+      return { status: "unreadable", backupKey: await backup(raw) };
     },
 
     saveCurrent: (layout) => attempt("autosave the layout", () => write(CURRENT_KEY, layout)),
+
+    async backupCurrent() {
+      const raw = await readCurrent();
+      return raw === undefined ? null : backup(raw);
+    },
   };
 }
 
 export interface Autosaver {
   /** Queues a save; each call restarts the delay so a drag saves once, at the end. */
   schedule(layout: LayoutFile): void;
-  /** Saves the queued layout now (e.g. before the window closes). Rejects if the save fails. */
+  /**
+   * Saves the queued layout now (e.g. before the window closes). Rejects if the save fails.
+   * Does nothing while paused.
+   */
   flush(): Promise<void>;
   /** Drops the queued layout without saving. */
   cancel(): void;
+  /**
+   * Stops saving (the slot must not be overwritten yet) but keeps the latest layout queued, so
+   * resume() can save it. Pausing for good is how autosave is switched off.
+   */
+  pause(): void;
+  resume(): void;
 }
 
 export function createAutosaver(
@@ -137,6 +197,7 @@ export function createAutosaver(
 ): Autosaver {
   let pending: LayoutFile | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let paused = false;
 
   const clearTimer = () => {
     if (timer !== null) clearTimeout(timer);
@@ -144,24 +205,58 @@ export function createAutosaver(
   };
 
   const flush = async () => {
+    if (paused) return;
     clearTimer();
     const layout = pending;
     pending = null;
     if (layout) await store.saveCurrent(layout);
   };
 
+  const startTimer = () => {
+    clearTimer();
+    timer = setTimeout(() => {
+      flush().catch((e: unknown) => onError(e instanceof Error ? e : new Error(String(e))));
+    }, delayMs);
+  };
+
   return {
     schedule(layout) {
       pending = layout;
-      clearTimer();
-      timer = setTimeout(() => {
-        flush().catch((e: unknown) => onError(e instanceof Error ? e : new Error(String(e))));
-      }, delayMs);
+      if (!paused) startTimer();
     },
     flush,
     cancel() {
       clearTimer();
       pending = null;
     },
+    pause() {
+      paused = true;
+      clearTimer();
+    },
+    resume() {
+      if (!paused) return;
+      paused = false;
+      if (pending) startTimer();
+    },
   };
+}
+
+/**
+ * Flushes, but gives up waiting after `timeoutMs` so a stuck save can never stop the window
+ * from closing. Resolves true if the flush finished in time; rejects if it failed in time.
+ */
+export function flushWithin(saver: Pick<Autosaver, "flush">, timeoutMs: number): Promise<boolean> {
+  return new Promise<boolean>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    saver.flush().then(
+      () => {
+        clearTimeout(timer);
+        resolve(true);
+      },
+      (e: unknown) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
 }

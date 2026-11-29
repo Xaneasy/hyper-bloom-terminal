@@ -1,4 +1,5 @@
 import { Bubble, BubbleBody, EmptyState, PanelHeader } from "../components";
+import { PanelErrorBoundary } from "../components/PanelErrorBoundary";
 import type { CapabilityStatus } from "../lib/types";
 import { unavailableCapabilities, type PanelDef } from "./registry";
 
@@ -10,7 +11,10 @@ export interface PanelHostProps<P> {
   capabilities: readonly CapabilityStatus[] | undefined;
 }
 
-/** Renders a panel, or its labelled empty state when the backend can't serve it. */
+/**
+ * Renders a panel, or its labelled empty state when the backend can't serve it. A panel that
+ * throws while rendering shows an error in its own slot instead of taking down the window.
+ */
 export function PanelHost<P>({ def, params, onParamsChange, capabilities }: PanelHostProps<P>) {
   const missing = unavailableCapabilities(def.requiredCapabilities, capabilities);
   if (missing.length > 0) {
@@ -28,5 +32,10 @@ export function PanelHost<P>({ def, params, onParamsChange, capabilities }: Pane
     );
   }
   const Panel = def.component;
-  return <Panel params={params} onParamsChange={onParamsChange} />;
+  return (
+    // Keyed by panel so switching to another panel starts with a clean boundary.
+    <PanelErrorBoundary key={def.id} title={def.title} mnemonic={def.mnemonics[0]}>
+      <Panel params={params} onParamsChange={onParamsChange} />
+    </PanelErrorBoundary>
+  );
 }

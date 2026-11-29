@@ -52,18 +52,37 @@ const chart: PanelState = {
   linkGroup: "red",
 };
 
-function setup(open: PopoutSessionDeps["open"] = async () => "panel-1", docked = [chart]) {
+function setup(
+  open: PopoutSessionDeps["open"] = async () => "panel-1",
+  docked = [chart],
+  close: PopoutSessionDeps["close"] = async () => {},
+) {
   const onChange = vi.fn<(p: PopoutEntry[]) => void>();
   const onError = vi.fn();
+  const closeSpy = vi.fn(close);
   const session = createPopoutSession({
     open,
+    close: closeSpy,
     titleOf: (id) => id.toUpperCase(),
     onChange,
     onError,
   });
   const ws = fakeApi(docked);
   session.attach(ws.api);
-  return { session, onChange, onError, ...ws };
+  return { session, onChange, onError, close: closeSpy, ...ws };
+}
+
+const quote: PopoutEntry = {
+  instanceId: "q1",
+  panelId: "quote",
+  panelParams: { symbol: "MSFT" },
+  linkGroup: null,
+};
+
+/** open() that hands out panel-1, panel-2, ... */
+function counter() {
+  let n = 0;
+  return vi.fn(async () => `panel-${++n}`);
 }
 
 describe("createPopoutSession", () => {
@@ -180,6 +199,93 @@ describe("createPopoutSession", () => {
     await session.restore([gone]);
     session.handleClosed({ label: "panel-2", state: gone });
     expect(onError.mock.calls[0][0].message).toContain('Could not dock "MISSING" again');
+  });
+
+  describe("reset", () => {
+    it("forgets the current pop-outs at once and closes their windows without re-docking", async () => {
+      const { session, close, adds, onChange } = setup(counter(), []);
+      await session.restore([chart, quote]);
+      const pending = session.reset();
+      // Synchronous, so a layout applied right after reset never snapshots the old pop-outs.
+      expect(session.list()).toEqual([]);
+      expect(onChange).toHaveBeenLastCalledWith([]);
+      await pending;
+      expect(close.mock.calls.map(([label]) => label)).toEqual(["panel-1", "panel-2"]);
+      session.handleClosed({ label: "panel-1", state: chart });
+      session.handleClosed({ label: "panel-2", state: quote });
+      expect(adds).toHaveLength(0);
+    });
+
+    it("keeps tracking a window that refused to close, so closing it later re-docks it", async () => {
+      const { session, docked, onError } = setup(counter(), [], async () => {
+        throw new Error("denied");
+      });
+      await session.restore([chart]);
+      await session.reset();
+      expect(session.list()).toEqual([chart]);
+      expect(onError.mock.calls[0][0].message).toContain('Could not close the "CHART" window');
+      session.handleClosed({ label: "panel-1", state: chart });
+      expect(docked.has("c1")).toBe(true);
+    });
+
+    it("closes a window from the old layout that finishes opening after the reset", async () => {
+      let resolve!: (label: string) => void;
+      const open = vi.fn(() => new Promise<string>((r) => (resolve = r)));
+      const { session, close, adds } = setup(open, []);
+      const restoring = session.restore([chart, quote]);
+      void session.reset();
+      resolve("panel-9");
+      await restoring;
+      expect(session.list()).toEqual([]);
+      expect(close).toHaveBeenCalledWith("panel-9");
+      // The rest of the old layout's pop-outs are neither opened nor docked.
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(adds).toHaveLength(0);
+    });
+
+    it("lets the next layout pop out the same instance ids again", async () => {
+      const { session } = setup(counter(), []);
+      await session.restore([chart]);
+      await session.reset();
+      await session.restore([chart]);
+      expect(session.list()).toEqual([chart]);
+    });
+  });
+
+  describe("adopt", () => {
+    it("tracks windows left open by a reload, so restore doesn't open them twice", async () => {
+      const open = counter();
+      const { session, onChange } = setup(open, []);
+      session.adopt([{ label: "panel-old", state: chart }]);
+      expect(onChange).toHaveBeenLastCalledWith([chart]);
+      await session.restore([chart, quote]);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledWith(quote, "QUOTE");
+      expect(session.list()).toEqual([chart, quote]);
+    });
+
+    it("removes a docked copy of an adopted panel", () => {
+      const { session, docked } = setup(counter(), [chart]);
+      session.adopt([{ label: "panel-old", state: chart }]);
+      expect(docked.has("c1")).toBe(false);
+    });
+
+    it("closes a window whose state is unreadable and ignores its closed event", async () => {
+      const { session, close, adds } = setup(counter(), []);
+      session.adopt([{ label: "panel-bad", state: null }]);
+      await Promise.resolve();
+      expect(close).toHaveBeenCalledWith("panel-bad");
+      expect(session.list()).toEqual([]);
+      session.handleClosed({ label: "panel-bad", state: null });
+      expect(adds).toHaveLength(0);
+    });
+
+    it("re-docks an adopted window when it closes, like any other pop-out", () => {
+      const { session, docked } = setup(counter(), []);
+      session.adopt([{ label: "panel-old", state: chart }]);
+      session.handleClosed({ label: "panel-old", state: chart });
+      expect(docked.has("c1")).toBe(true);
+    });
   });
 });
 

@@ -1,5 +1,11 @@
 import type { PanelDef } from "../registry";
-import { DEFAULT_QUOTE_PARAMS, quotePython, quoteRequest, type QuoteParams } from "./params";
+import {
+  DEFAULT_QUOTE_PARAMS,
+  parseQuoteParams,
+  quotePython,
+  quoteRequest,
+  type QuoteParams,
+} from "./params";
 import { QuotePanel } from "./QuotePanel";
 
 export const quotePanel: PanelDef<QuoteParams> = {
@@ -14,6 +20,7 @@ export const quotePanel: PanelDef<QuoteParams> = {
   },
   component: QuotePanel,
   defaultParams: DEFAULT_QUOTE_PARAMS,
+  parseParams: parseQuoteParams,
   linkable: true,
   toRequest: quoteRequest,
   toPython: quotePython,
@@ -22,4 +29,10 @@ export const quotePanel: PanelDef<QuoteParams> = {
 export { QuotePanel, QuoteBody } from "./QuotePanel";
 export { QuoteView, direction } from "./QuoteView";
 export type { QuoteParams } from "./params";
-export { DEFAULT_QUOTE_PARAMS, normalizeSymbol, quotePython, quoteRequest } from "./params";
+export {
+  DEFAULT_QUOTE_PARAMS,
+  normalizeSymbol,
+  parseQuoteParams,
+  quotePython,
+  quoteRequest,
+} from "./params";

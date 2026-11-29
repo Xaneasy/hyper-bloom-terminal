@@ -18,6 +18,8 @@ import {
   type ChartParams,
 } from "..";
 import type { Bar, DataResponse, HbtError, Provenance } from "../../../lib/types";
+import { chartNotes, chartViewKey, shouldFitContent, volumeSeries } from "../chartData";
+import { intervalLabel } from "../ChartPanel";
 
 // Test-only values, built inline. App code never contains bars.
 const provenance: Provenance = {
@@ -140,44 +142,81 @@ describe("toggleIndicator", () => {
 });
 
 describe("toChartData", () => {
-  it("maps unix seconds to chart time and colours volume by direction", () => {
-    const data = toChartData([bar(100, 10, 12), bar(200, 12, 11), bar(300, 11, 11)], colors);
+  it("maps unix seconds to chart time and tags volume by direction", () => {
+    const data = toChartData([bar(100, 10, 12), bar(200, 12, 11), bar(300, 11, 11)]);
     expect(data.candles).toEqual([
       { time: 100, open: 10, high: 13, low: 9, close: 12 },
       { time: 200, open: 12, high: 13, low: 10, close: 11 },
       { time: 300, open: 11, high: 12, low: 10, close: 11 },
     ]);
     // An unchanged bar counts as up, matching the candle colour lightweight-charts picks.
-    expect(data.volume.map((v) => v.color)).toEqual(["UP", "DOWN", "UP"]);
+    expect(data.volume.map((v) => v.up)).toEqual([true, false, true]);
     expect(data.volume.map((v) => v.value)).toEqual([100, 100, 100]);
     expect(data.closes).toEqual([12, 11, 11]);
+    expect(data.dropped).toBe(0);
   });
 
   it("sorts bars and keeps the later of two with the same ts", () => {
-    const data = toChartData([bar(300, 1, 2), bar(100, 1, 2), bar(300, 5, 4)], colors);
+    const data = toChartData([bar(300, 1, 2), bar(100, 1, 2), bar(300, 5, 4)]);
     expect(data.candles.map((c) => c.time)).toEqual([100, 300]);
     expect(data.candles[1].open).toBe(5);
   });
 
   it("leaves bars without volume out of the histogram, never as zero", () => {
-    const data = toChartData([bar(100, 1, 2, null), bar(200, 2, 3, 50)], colors);
+    const data = toChartData([bar(100, 1, 2, null), bar(200, 2, 3, 50)]);
     expect(data.candles).toHaveLength(2);
-    expect(data.volume).toEqual([{ time: 200, value: 50, color: "UP" }]);
+    expect(data.volume).toEqual([{ time: 200, value: 50, up: true }]);
   });
 
   it("handles an empty series", () => {
-    expect(toChartData([], colors)).toEqual({ candles: [], volume: [], closes: [] });
+    expect(toChartData([])).toEqual({ candles: [], volume: [], closes: [], dropped: 0 });
+  });
+
+  it("drops and counts bars with a non-finite time or price instead of passing them on", () => {
+    const data = toChartData([
+      bar(100, 1, 2),
+      bar(200, 2, Number.NaN),
+      { ...bar(300, 2, 3), high: Number.POSITIVE_INFINITY },
+      bar(Number.NaN, 1, 1),
+      bar(500, 3, 4),
+    ]);
+    expect(data.candles.map((c) => c.time)).toEqual([100, 500]);
+    expect(data.closes).toEqual([2, 4]);
+    expect(data.dropped).toBe(3);
+  });
+
+  it("keeps the candle but drops the column when only the volume is non-finite", () => {
+    const data = toChartData([bar(100, 1, 2, Number.NaN), bar(200, 2, 3, 50)]);
+    expect(data.candles).toHaveLength(2);
+    expect(data.volume.map((v) => v.time)).toEqual([200]);
+    expect(data.dropped).toBe(0);
+  });
+
+  it("a non-finite close no longer makes indicators throw", () => {
+    const data = toChartData([1, 2, Number.NaN, 4, 5].map((c, i) => bar((i + 1) * 100, c, c)));
+    const result = indicatorLines(data, [{ kind: "sma", period: 2 }]);
+    expect(result.failed).toEqual([]);
+    expect(result.lines[0].data.map((p) => p.value)).toEqual([1.5, 3, 4.5]);
+  });
+});
+
+describe("volumeSeries", () => {
+  it("colours each column by direction", () => {
+    const data = toChartData([bar(100, 10, 12), bar(200, 12, 11)]);
+    expect(volumeSeries(data.volume, colors)).toEqual([
+      { time: 100, value: 100, color: "UP" },
+      { time: 200, value: 100, color: "DOWN" },
+    ]);
   });
 });
 
 describe("indicatorLines", () => {
-  const data = toChartData(
-    [1, 2, 3, 4, 5].map((c, i) => bar((i + 1) * 100, c, c)),
-    colors,
-  );
+  const data = toChartData([1, 2, 3, 4, 5].map((c, i) => bar((i + 1) * 100, c, c)));
 
   it("drops warm-up values and aligns the rest to bar times", () => {
-    const [line] = indicatorLines(data, [{ kind: "sma", period: 3 }]);
+    const { lines, failed } = indicatorLines(data, [{ kind: "sma", period: 3 }]);
+    expect(failed).toEqual([]);
+    const [line] = lines;
     expect(line).toMatchObject({ id: "sma:3", label: "SMA 3", pane: "price", role: "main" });
     expect(line.data).toEqual([
       { time: 300, value: 2 },
@@ -187,7 +226,7 @@ describe("indicatorLines", () => {
   });
 
   it("splits Bollinger into a mid and two bands, and puts RSI in its own pane", () => {
-    const lines = indicatorLines(data, [
+    const { lines } = indicatorLines(data, [
       { kind: "bollinger", period: 2, width: 2 },
       { kind: "rsi", period: 2 },
     ]);
@@ -201,8 +240,50 @@ describe("indicatorLines", () => {
   });
 
   it("yields empty lines when there are fewer bars than the period", () => {
-    const [line] = indicatorLines(data, [{ kind: "sma", period: 50 }]);
+    const [line] = indicatorLines(data, [{ kind: "sma", period: 50 }]).lines;
     expect(line.data).toEqual([]);
+  });
+
+  it("reports an indicator that throws and still draws the others", () => {
+    const { lines, failed } = indicatorLines(data, [
+      { kind: "sma", period: 0 },
+      { kind: "ema", period: 2 },
+    ]);
+    expect(lines.map((l) => l.id)).toEqual(["ema:2"]);
+    expect(failed).toEqual([
+      { label: "SMA 0", message: "SMA period must be a positive integer, got 0" },
+    ]);
+  });
+});
+
+describe("chartNotes", () => {
+  it("is empty when everything drew", () => {
+    expect(chartNotes(0, [])).toEqual([]);
+  });
+
+  it("names dropped bars and failed indicators", () => {
+    expect(chartNotes(1, [])).toEqual([
+      "1 bar left out: the source sent a non-numeric price or time.",
+    ]);
+    expect(chartNotes(3, [{ label: "RSI 0", message: "bad period" }])).toEqual([
+      "3 bars left out: the source sent a non-numeric price or time.",
+      "RSI 0 not shown: bad period",
+    ]);
+  });
+});
+
+describe("shouldFitContent", () => {
+  const key = chartViewKey("AAPL", "6mo", "1d");
+
+  it("fits the first data and any change of symbol, range or interval", () => {
+    expect(shouldFitContent(null, key)).toBe(true);
+    expect(shouldFitContent(key, chartViewKey("MSFT", "6mo", "1d"))).toBe(true);
+    expect(shouldFitContent(key, chartViewKey("AAPL", "1y", "1d"))).toBe(true);
+    expect(shouldFitContent(key, chartViewKey("AAPL", "6mo", "1wk"))).toBe(true);
+  });
+
+  it("keeps the user's zoom on a refresh of the same view", () => {
+    expect(shouldFitContent(key, chartViewKey("AAPL", "6mo", "1d"))).toBe(false);
   });
 });
 
@@ -286,6 +367,28 @@ describe("ChartBody", () => {
       refetch: noop,
     });
     expect(html).toContain("offline");
+    expect(html).toContain("hbt-chart__canvas");
+  });
+
+  it("names an interval the client doesn't know by its raw value instead of throwing", () => {
+    expect(intervalLabel("1d")).toBe("Daily");
+    expect(intervalLabel("90m")).toBe("90m");
+    expect(intervalLabel("toString")).toBe("toString");
+    // Built as JSON from the backend would be: nothing checks interval at runtime.
+    const odd = JSON.parse(
+      JSON.stringify(barsResponse([])).replace('"interval":"1d"', '"interval":"90m"'),
+    ) as DataResponse;
+    const html = body(params(), { status: "ok", data: odd, refetch: noop });
+    expect(html).toContain("yahoo returned no 90m bars for AAPL over 6M");
+  });
+
+  it("notes bars it had to leave out and still draws the chart", () => {
+    const html = body(params({ indicators: [{ kind: "sma", period: 2 }] }), {
+      status: "ok",
+      data: barsResponse([bar(100, 1, 2), bar(200, 2, Number.NaN), bar(300, 2, 3)]),
+      refetch: noop,
+    });
+    expect(html).toContain("1 bar left out");
     expect(html).toContain("hbt-chart__canvas");
   });
 

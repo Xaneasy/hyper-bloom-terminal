@@ -14,7 +14,7 @@ import {
   type LinkState,
 } from "../state/linkStore";
 
-type LinkableDef = Pick<AnyPanelDef, "linkable" | "defaultParams">;
+type LinkableDef = Pick<AnyPanelDef, "linkable" | "defaultParams" | "parseParams">;
 
 /** Only linkable panels in a group follow it; anything else keeps its own symbol. */
 export function followsLink(
@@ -24,8 +24,13 @@ export function followsLink(
   return Boolean(def?.linkable && group);
 }
 
-/** Stored params, or the panel's defaults when an instance has none yet. */
+/**
+ * Stored params made safe to render. Layouts and pop-out state come from disk or another
+ * window, so they go through the panel's validator; a panel without one (test doubles) gets
+ * its defaults when nothing is stored.
+ */
 export function resolvePanelParams(def: LinkableDef, panelParams: unknown): unknown {
+  if (def.parseParams) return def.parseParams(panelParams);
   return panelParams === undefined || panelParams === null ? def.defaultParams : panelParams;
 }
 
@@ -45,6 +50,15 @@ export function symbolOf(params: unknown): string | undefined {
   if (typeof params !== "object" || params === null) return undefined;
   const symbol = (params as Record<string, unknown>).symbol;
   return typeof symbol === "string" && symbol ? symbol : undefined;
+}
+
+/**
+ * The params to persist so storage matches the screen, or null when it already does. Only a
+ * followed group symbol makes them differ; without the write-back, unlinking (or closing a
+ * pop-out back into the dock) would revert to the ticker the panel had before it followed.
+ */
+export function linkWriteBack(rendered: unknown, stored: unknown): unknown {
+  return rendered === stored ? null : rendered;
 }
 
 /**
@@ -84,7 +98,7 @@ export function broadcastLinkSymbol(
   symbol: string,
   onError: (error: HbtError) => void,
 ): void {
-  useLinkStore.getState().apply({ group, symbol });
+  useLinkStore.getState().applyLocal(group, symbol);
   setLinkSymbol(group, symbol).catch((err: unknown) => onError(toHbtError(err)));
 }
 
@@ -126,16 +140,21 @@ export function useLinkedPanel({
 }: LinkedPanelOptions): LinkedPanel {
   const follows = followsLink(def, linkGroup);
   const linkedSymbol = useLinkedSymbol(linkGroup);
-  const stored = def ? resolvePanelParams(def, panelParams) : panelParams;
+  // Memoized because parseParams returns a fresh object, and panels key effects on params.
+  const stored = useMemo(
+    () => (def ? resolvePanelParams(def, panelParams) : panelParams),
+    [def, panelParams],
+  );
   const params = useMemo(
     () => (follows ? applyLinkedSymbol(stored, linkedSymbol) : stored),
     [follows, stored, linkedSymbol],
   );
 
   // Write the group's symbol back into the stored params so the saved layout, exports and
-  // pop-outs see what is on screen, and unlinking later keeps the current ticker.
+  // pop-outs see what is on screen.
   useEffect(() => {
-    if (def && params !== stored) onPanelParamsChange(params);
+    const writeBack = def ? linkWriteBack(params, stored) : null;
+    if (writeBack !== null) onPanelParamsChange(writeBack);
   }, [def, params, stored, onPanelParamsChange]);
 
   const onParamsChange = useCallback(

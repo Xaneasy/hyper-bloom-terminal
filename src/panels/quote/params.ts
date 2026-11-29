@@ -12,6 +12,17 @@ export function normalizeSymbol(raw: string): string | null {
   return symbol ? symbol : null;
 }
 
+/** A usable stored ticker: a string with something other than whitespace in it. */
+export function isSymbol(x: unknown): x is string {
+  return typeof x === "string" && normalizeSymbol(x) !== null;
+}
+
+/** Validates stored params; see PanelDef.parseParams. */
+export function parseQuoteParams(raw: unknown): QuoteParams {
+  const o = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  return { symbol: isSymbol(o.symbol) ? o.symbol : DEFAULT_QUOTE_PARAMS.symbol };
+}
+
 export function quoteRequest(p: QuoteParams): DataRequest | null {
   const symbol = normalizeSymbol(p.symbol);
   return symbol ? { kind: "quote", symbol } : null;

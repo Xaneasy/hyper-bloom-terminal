@@ -3,6 +3,8 @@ import {
   createAutosaver,
   createLayoutStore,
   createMemoryLayoutBackend,
+  CURRENT_BACKUP_PREFIX,
+  flushWithin,
   normalizeLayoutName,
   type LayoutBackend,
 } from "../layoutStore";
@@ -98,14 +100,57 @@ describe("createLayoutStore", () => {
     expect(await store.loadNamed("Future")).toBeNull();
   });
 
-  it("autosave slot: null on first run, round-trips, null when garbage", async () => {
-    const backend = createMemoryLayoutBackend();
-    const store = createLayoutStore(backend);
-    expect(await store.loadCurrent()).toBeNull();
+  it("autosave slot: absent on first run, then round-trips", async () => {
+    const store = createLayoutStore(createMemoryLayoutBackend());
+    expect(await store.loadCurrent()).toEqual({ status: "absent" });
     await store.saveCurrent(quoteLayout());
-    expect(await store.loadCurrent()).toEqual(quoteLayout());
-    await backend.set("current", { version: 1, dockview: null });
-    expect(await store.loadCurrent()).toBeNull();
+    expect(await store.loadCurrent()).toEqual({ status: "ok", layout: quoteLayout() });
+  });
+
+  it("backs up an unreadable or newer-version autosave slot before reporting it", async () => {
+    const future = { ...quoteLayout(), version: 2 };
+    const backend = createMemoryLayoutBackend({ current: future });
+    const store = createLayoutStore(backend, { now: () => new Date("2026-11-29T10:00:00Z") });
+    const result = await store.loadCurrent();
+    expect(result).toEqual({
+      status: "unreadable",
+      backupKey: "current.unreadable-2026-11-29T10:00:00.000Z",
+    });
+    expect(await backend.get("current.unreadable-2026-11-29T10:00:00.000Z")).toEqual(future);
+    // The backup is not a named layout.
+    expect(await store.listNamed()).toEqual([]);
+  });
+
+  it("keeps one backup when the same unreadable slot is loaded on every launch", async () => {
+    const backend = createMemoryLayoutBackend({ current: "garbage" });
+    let t = 0;
+    const store = createLayoutStore(backend, { now: () => new Date(t++ * 1000) });
+    const first = await store.loadCurrent();
+    const second = await store.loadCurrent();
+    expect(second).toEqual(first);
+    await backend.set("current", "other garbage");
+    const third = await store.loadCurrent();
+    expect(third).not.toEqual(first);
+    const backups = (await backend.keys()).filter((k) => k.startsWith(CURRENT_BACKUP_PREFIX));
+    expect(backups).toHaveLength(2);
+  });
+
+  it("fails the load rather than risk autosave when the backup can't be written", async () => {
+    const memory = createMemoryLayoutBackend({ current: "garbage" });
+    const store = createLayoutStore({ ...memory, set: () => Promise.reject("disk full") });
+    await expect(store.loadCurrent()).rejects.toThrow(
+      "Could not back up the unreadable layout: disk full",
+    );
+  });
+
+  it("backupCurrent copies the stored slot as-is, and is null when there is none", async () => {
+    const backend = createMemoryLayoutBackend();
+    const store = createLayoutStore(backend, { now: () => new Date(0) });
+    expect(await store.backupCurrent()).toBeNull();
+    await store.saveCurrent(quoteLayout());
+    const key = await store.backupCurrent();
+    expect(key).toBe("current.unreadable-1970-01-01T00:00:00.000Z");
+    expect(await backend.get(key as string)).toEqual(quoteLayout());
   });
 
   it("flushes the backend to disk after every write", async () => {
@@ -202,6 +247,38 @@ describe("createAutosaver", () => {
     await expect(saver.flush()).rejects.toThrow("disk full");
   });
 
+  it("pause holds the latest layout without saving, even on flush; resume saves it", async () => {
+    const { saveCurrent, saver } = setup(750);
+    saver.pause();
+    saver.schedule(withSymbol("AAPL"));
+    saver.schedule(withSymbol("MSFT"));
+    await saver.flush();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(saveCurrent).not.toHaveBeenCalled();
+    saver.resume();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(saveCurrent).toHaveBeenCalledTimes(1);
+    expect(saveCurrent).toHaveBeenCalledWith(withSymbol("MSFT"));
+  });
+
+  it("pause stops a save that was already counting down", async () => {
+    const { saveCurrent, saver } = setup(750);
+    saver.schedule(quoteLayout());
+    await vi.advanceTimersByTimeAsync(500);
+    saver.pause();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(saveCurrent).not.toHaveBeenCalled();
+  });
+
+  it("resume with nothing queued does nothing", async () => {
+    const { saveCurrent, saver } = setup(750);
+    saver.pause();
+    saver.resume();
+    saver.resume();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(saveCurrent).not.toHaveBeenCalled();
+  });
+
   it("reports a failed timer save to onError instead of losing it", async () => {
     const onError = vi.fn();
     const saver = createAutosaver({ saveCurrent: () => Promise.reject("disk full") }, 100, onError);
@@ -210,5 +287,29 @@ describe("createAutosaver", () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError.mock.calls[0][0]).toBeInstanceOf(Error);
     expect(onError.mock.calls[0][0].message).toBe("disk full");
+  });
+});
+
+describe("flushWithin", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("resolves true when the flush finishes in time", async () => {
+    await expect(flushWithin({ flush: () => Promise.resolve() }, 1500)).resolves.toBe(true);
+  });
+
+  it("gives up after the timeout so a hung save can't block closing", async () => {
+    const result = flushWithin({ flush: () => new Promise<void>(() => {}) }, 1500);
+    await vi.advanceTimersByTimeAsync(1500);
+    await expect(result).resolves.toBe(false);
+  });
+
+  it("passes on a save that fails in time", async () => {
+    const result = flushWithin({ flush: () => Promise.reject(new Error("disk full")) }, 1500);
+    await expect(result).rejects.toThrow("disk full");
   });
 });

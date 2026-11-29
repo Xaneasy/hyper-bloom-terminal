@@ -1,5 +1,5 @@
 import type { DataRequest, Interval, RangeKey } from "../../lib/types";
-import { normalizeSymbol } from "../quote/params";
+import { isSymbol, normalizeSymbol } from "../quote/params";
 
 export type IndicatorSpec =
   | { kind: "sma"; period: number }
@@ -87,6 +87,64 @@ export function coerceInterval(range: RangeKey, interval: Interval): Interval {
 
 export function isIntraday(interval: Interval): boolean {
   return interval !== "1d" && interval !== "1wk" && interval !== "1mo";
+}
+
+function isRangeKey(x: unknown): x is RangeKey {
+  return typeof x === "string" && (RANGES as readonly string[]).includes(x);
+}
+
+function isInterval(x: unknown): x is Interval {
+  return typeof x === "string" && (INTERVALS as readonly string[]).includes(x);
+}
+
+// The indicator functions throw on these, so a bad stored spec must never reach them.
+function isPeriod(x: unknown): x is number {
+  return typeof x === "number" && Number.isSafeInteger(x) && x > 0;
+}
+
+function parseIndicator(raw: unknown): IndicatorSpec | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { kind, period, width } = raw as Record<string, unknown>;
+  if (!isPeriod(period)) return null;
+  switch (kind) {
+    case "sma":
+    case "ema":
+    case "rsi":
+      return { kind, period };
+    case "bollinger":
+      return typeof width === "number" && Number.isFinite(width) && width >= 0
+        ? { kind, period, width }
+        : null;
+    default:
+      return null;
+  }
+}
+
+/** Keeps the well-formed specs, once each (indicatorId doubles as a React key). */
+function parseIndicators(raw: unknown): IndicatorSpec[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_CHART_PARAMS.indicators];
+  const out: IndicatorSpec[] = [];
+  for (const item of raw) {
+    const spec = parseIndicator(item);
+    if (spec && !hasIndicator(out, spec)) out.push(spec);
+  }
+  return out;
+}
+
+/**
+ * Validates stored params; see PanelDef.parseParams. An interval the range doesn't allow is
+ * coerced to the range's preferred one rather than reset, so a stored range survives.
+ */
+export function parseChartParams(raw: unknown): ChartParams {
+  const o = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const range = isRangeKey(o.range) ? o.range : DEFAULT_CHART_PARAMS.range;
+  const interval = isInterval(o.interval) ? o.interval : DEFAULT_CHART_PARAMS.interval;
+  return {
+    symbol: isSymbol(o.symbol) ? o.symbol : DEFAULT_CHART_PARAMS.symbol,
+    range,
+    interval: coerceInterval(range, interval),
+    indicators: parseIndicators(o.indicators),
+  };
 }
 
 /** Null for a blank symbol or a range/interval combo the source would reject. */

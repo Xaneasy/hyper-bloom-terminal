@@ -20,6 +20,12 @@ export interface PanelDef<P> {
   emptyState: { purpose: string; needs: string };
   component: ComponentType<PanelProps<P>>;
   defaultParams: P;
+  /**
+   * Turns untrusted stored params (a saved layout, a pop-out's Rust state) into valid ones:
+   * valid fields are kept, anything missing or malformed falls back to `defaultParams`.
+   * Must not throw. Optional only so test doubles can omit it; every app panel defines it.
+   */
+  parseParams?: (raw: unknown) => P;
   /** Follows the link-group ticker (M2). */
   linkable: boolean;
   toRequest?: (p: P) => DataRequest | null;

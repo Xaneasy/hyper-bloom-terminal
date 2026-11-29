@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { getAllWindows, getCurrentWindow, Window } from "@tauri-apps/api/window";
 import { toHbtError } from "./lib/ipc";
 import type { HbtError } from "./lib/types";
 import { useCapabilities } from "./lib/useCapabilities";
@@ -18,14 +19,37 @@ import {
   type WorkspaceApi,
 } from "./workspace";
 import { createPopoutSession } from "./workspace";
-import { onPopoutClosed, onPopoutUpdated, popOutPanel } from "./workspace/popout";
+import { flushWithin } from "./workspace/layoutStore";
+import { getPopoutState, onPopoutClosed, onPopoutUpdated, popOutPanel } from "./workspace/popout";
+import { POPOUT_LABEL_PREFIX, type ExistingPopout } from "./workspace/popoutSession";
 import "./App.css";
 
-type LayoutLoad =
-  { status: "loading" } | { status: "ready"; layout: LayoutFile | null; autosave: boolean };
+type LayoutLoad = { status: "loading" } | { status: "ready"; layout: LayoutFile | null };
+
+// Long enough for a local store write, short enough that quitting never feels stuck.
+const CLOSE_FLUSH_TIMEOUT_MS = 1500;
 
 function titleOf(panelId: string): string {
   return panels.get(panelId)?.title ?? panelId;
+}
+
+// destroy() rather than close(): the session has already decided, so nothing should intercept it.
+async function closePopoutWindow(label: string): Promise<void> {
+  const win = await Window.getByLabel(label);
+  if (win) await win.destroy();
+}
+
+/** Pop-out windows still open from before this page loaded (the main webview reloaded). */
+async function findOpenPopouts(): Promise<ExistingPopout[]> {
+  const labels = (await getAllWindows())
+    .map((w) => w.label)
+    .filter((label) => label.startsWith(POPOUT_LABEL_PREFIX));
+  return Promise.all(
+    labels.map(async (label) => ({
+      label,
+      state: await getPopoutState(label).catch(() => null),
+    })),
+  );
 }
 
 function App() {
@@ -42,26 +66,40 @@ function App() {
     createAutosaver(store, undefined, (e) => setProblem(`Layout autosave failed: ${e.message}`)),
   );
   const [session] = useState(() =>
-    createPopoutSession({ open: popOutPanel, titleOf, onChange: setPopouts, onError: report }),
+    createPopoutSession({
+      open: popOutPanel,
+      close: closePopoutWindow,
+      titleOf,
+      onChange: setPopouts,
+      onError: report,
+    }),
   );
 
   useEffect(() => {
     let active = true;
     store.loadCurrent().then(
-      (layout) => {
-        if (active) setLoad({ status: "ready", layout, autosave: true });
+      (current) => {
+        if (!active) return;
+        if (current.status === "unreadable") {
+          console.warn(`Saved layout was unreadable; kept a copy as "${current.backupKey}".`);
+          setProblem(
+            `The saved layout couldn't be read (it may be from a newer version). A copy was kept as "${current.backupKey}"; started from the default layout.`,
+          );
+        }
+        setLoad({ status: "ready", layout: current.status === "ok" ? current.layout : null });
       },
       (e: unknown) => {
         if (!active) return;
-        // Autosaving over a layout we failed to read would destroy it, so leave it alone.
+        // Autosaving over a layout we failed to read (or back up) would destroy it.
+        autosaver.pause();
         setProblem(`${toHbtError(e).message}. Started from the default layout; autosave is off.`);
-        setLoad({ status: "ready", layout: null, autosave: false });
+        setLoad({ status: "ready", layout: null });
       },
     );
     return () => {
       active = false;
     };
-  }, [store]);
+  }, [store, autosaver]);
 
   // Rust owns link state; mirror it and the pop-out lifecycle for as long as the window lives.
   useEffect(() => {
@@ -81,33 +119,100 @@ function App() {
     };
   }, [session, report]);
 
-  // Best effort: the debounce window is short, but don't drop a change made just before quitting.
+  // Save the last change before the window goes. Closing waits for the save (bounded, so the
+  // app can always quit); pagehide covers a webview reload, which sends no close request.
   useEffect(() => {
-    const flush = () => {
+    const flushNow = () => {
       autosaver.flush().catch((e: unknown) => console.error("Layout save on close failed:", e));
     };
-    window.addEventListener("pagehide", flush);
-    return () => {
-      window.removeEventListener("pagehide", flush);
-      autosaver.cancel();
-    };
-  }, [autosaver]);
+    window.addEventListener("pagehide", flushNow);
 
-  const autosave = load.status === "ready" && load.autosave;
+    let disposed = false;
+    let unlisten: UnlistenFn | null = null;
+    const stopListening = () => {
+      unlisten?.();
+      unlisten = null;
+    };
+    // Deferred into the promise so a missing Tauri runtime becomes a rejection, not a crash.
+    Promise.resolve()
+      .then(() =>
+        getCurrentWindow().onCloseRequested(async (event) => {
+          event.preventDefault();
+          try {
+            const saved = await flushWithin(autosaver, CLOSE_FLUSH_TIMEOUT_MS);
+            if (!saved) console.error("Layout save on close timed out; closing anyway.");
+          } catch (e) {
+            console.error("Layout save on close failed:", e);
+          }
+          try {
+            await getCurrentWindow().destroy();
+          } catch (e) {
+            // Stop intercepting so the next close goes through natively instead of trapping the user.
+            stopListening();
+            report(
+              new Error(`Could not close the window: ${toHbtError(e).message}. Close it again.`),
+            );
+          }
+        }),
+      )
+      .then(
+        (u) => {
+          // The effect may have been cleaned up before the listener finished registering.
+          if (disposed) u();
+          else unlisten = u;
+        },
+        (e: unknown) => {
+          if (!disposed) report(new Error(`Layout save on close is off: ${toHbtError(e).message}`));
+        },
+      );
+
+    return () => {
+      disposed = true;
+      stopListening();
+      window.removeEventListener("pagehide", flushNow);
+      flushNow();
+    };
+  }, [autosaver, report]);
+
   const onLayoutChange = useCallback(
-    (layout: LayoutFile) => {
-      if (autosave) autosaver.schedule(layout);
+    (layout: LayoutFile) => autosaver.schedule(layout),
+    [autosaver],
+  );
+
+  const onLayoutError = useCallback(
+    (error: Error) => {
+      // The default layout now on screen must not overwrite the stored one before it is copied.
+      autosaver.pause();
+      store.backupCurrent().then(
+        (key) => {
+          if (key) console.warn(`Saved layout could not be applied; kept a copy as "${key}".`);
+          const kept = key ? ` A copy was kept as "${key}".` : "";
+          setProblem(`Saved layout could not be applied: ${error.message}.${kept}`);
+          autosaver.resume();
+        },
+        (e: unknown) =>
+          setProblem(
+            `Saved layout could not be applied: ${error.message}. ${toHbtError(e).message}; autosave is off.`,
+          ),
+      );
     },
-    [autosave, autosaver],
+    [store, autosaver],
   );
 
   const onReady = useCallback(
     (api: WorkspaceApi) => {
       apiRef.current = api;
       session.attach(api);
-      if (load.status === "ready" && load.layout) void session.restore(load.layout.popouts);
+      const saved = load.status === "ready" && load.layout ? load.layout.popouts : [];
+      // Adopt windows that outlived a reload first, or restore would open a second copy.
+      void findOpenPopouts()
+        .then(
+          (open) => session.adopt(open),
+          (e: unknown) => report(toHbtError(e)),
+        )
+        .then(() => session.restore(saved));
     },
-    [session, load],
+    [session, load, report],
   );
 
   const onPopOut = useCallback((panel: PanelState) => void session.popOut(panel), [session]);
@@ -133,10 +238,14 @@ function App() {
             store={store}
             getCurrent={() => requireApi().toJSON()}
             onLoad={(layout) => {
+              // Applied first: if it throws, the menu shows why and the old pop-outs stay put.
               requireApi().fromJSON(layout);
-              void session.restore(layout.popouts);
+              void session.reset().then(() => session.restore(layout.popouts));
             }}
-            onReset={() => resetToDefaultLayout(requireApi())}
+            onReset={() => {
+              resetToDefaultLayout(requireApi());
+              void session.reset();
+            }}
           />
         )}
         {warning && (
@@ -158,9 +267,7 @@ function App() {
             onReady={onReady}
             onPopOut={onPopOut}
             popouts={popouts}
-            onLayoutError={(e) =>
-              report(new Error(`Saved layout could not be applied: ${e.message}`))
-            }
+            onLayoutError={onLayoutError}
             onError={report}
           />
         )}

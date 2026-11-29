@@ -11,6 +11,7 @@ import { useDataQuery, type UseDataQueryResult } from "../../lib/useDataQuery";
 import type { Interval, RangeKey } from "../../lib/types";
 import { normalizeSymbol } from "../quote/params";
 import type { PanelProps } from "../registry";
+import { chartViewKey } from "./chartData";
 import { ChartView } from "./ChartView";
 import {
   allowedIntervals,
@@ -56,6 +57,16 @@ const INTERVAL_LABELS: Record<Interval, string> = {
   "1wk": "Weekly",
   "1mo": "Monthly",
 };
+
+/**
+ * The served interval comes from the backend and isn't checked against Interval at runtime, so
+ * an unknown one shows as-is instead of throwing during render.
+ */
+export function intervalLabel(interval: string): string {
+  return Object.prototype.hasOwnProperty.call(INTERVAL_LABELS, interval)
+    ? INTERVAL_LABELS[interval as Interval]
+    : interval;
+}
 
 const PURPOSE = "Price chart with indicators";
 
@@ -117,7 +128,7 @@ export function ChartBody({ params, query }: ChartBodyProps) {
           <EmptyState
             title="No bars"
             purpose={PURPOSE}
-            needs={`${data.provenance.source} returned no ${INTERVAL_LABELS[interval].toLowerCase()} bars for ${served} over ${RANGE_LABELS[params.range]}. Try a longer range or another symbol.`}
+            needs={`${data.provenance.source} returned no ${intervalLabel(interval).toLowerCase()} bars for ${served} over ${RANGE_LABELS[params.range]}. Try a longer range or another symbol.`}
           />
         </>
       );
@@ -126,7 +137,12 @@ export function ChartBody({ params, query }: ChartBodyProps) {
       <>
         {/* A failed refresh keeps the last good chart visible; its badge shows how old it is. */}
         {status === "error" && error && <ErrorState error={error} onRetry={refetch} />}
-        <ChartView bars={bars} interval={interval} indicators={params.indicators} />
+        <ChartView
+          bars={bars}
+          interval={interval}
+          indicators={params.indicators}
+          viewKey={chartViewKey(served, params.range, interval)}
+        />
         <div className="hbt-chart__footer">
           {data.provenance.cache_hit && (
             <span className="hbt-chart__cached" title="Served from the local store">

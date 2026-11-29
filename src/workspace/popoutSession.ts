@@ -8,9 +8,21 @@ import type { PopoutEntry } from "./layoutSchema";
 import type { PopoutStateEvent } from "./popout";
 import type { PanelState, WorkspaceApi } from "./types";
 
+/** Labels of pop-out windows (Rust's POPOUT_LABEL_PREFIX). */
+export const POPOUT_LABEL_PREFIX = "panel-";
+
+/** A pop-out window found already open, e.g. after the main webview reloaded. */
+export interface ExistingPopout {
+  label: string;
+  /** Its state from Rust; null when unreadable. */
+  state: PopoutEntry | null;
+}
+
 export interface PopoutSessionDeps {
   /** Opens a native window for the entry; resolves to its label. */
   open(entry: PopoutEntry, title: string): Promise<string>;
+  /** Closes a pop-out window without re-docking it. */
+  close(label: string): Promise<void>;
   titleOf(panelId: string): string;
   /** The set of popped-out panels changed; feed it to the workspace's `popouts` prop. */
   onChange(popouts: PopoutEntry[]): void;
@@ -24,6 +36,19 @@ export interface PopoutSession {
   popOut(panel: PanelState): Promise<void>;
   /** Reopens pop-outs saved in a layout. Any that fail to open are docked instead. */
   restore(entries: readonly PopoutEntry[]): Promise<void>;
+  /**
+   * Takes over pop-out windows that are already open (the main webview reloaded while they
+   * stayed up), so restore() doesn't open a second copy. A docked copy of an adopted panel is
+   * removed; a window with unreadable state is closed.
+   */
+  adopt(windows: readonly ExistingPopout[]): void;
+  /**
+   * Closes every pop-out of the current layout without re-docking it, before another layout
+   * replaces it. Forgetting them happens synchronously, so the next snapshot no longer lists
+   * them; the promise settles once the windows were asked to close. Opens still in flight are
+   * closed as they land. A window that fails to close stays tracked and is reported.
+   */
+  reset(): Promise<void>;
   /** A pop-out window closed: its panel goes back into the dock with its last state. */
   handleClosed(event: PopoutStateEvent): void;
   /** A pop-out changed params or link group. */
@@ -37,6 +62,10 @@ export function createPopoutSession(deps: PopoutSessionDeps): PopoutSession {
   const opening = new Set<string>();
   // Windows that closed before `open` resolved; their panel never left the dock.
   const closedEarly = new Set<string>();
+  // Windows closed on purpose by reset/adopt; their closed event must not re-dock them.
+  const discarded = new Set<string>();
+  // Bumped by reset(); opens and restores started under an older generation are stale.
+  let generation = 0;
   let api: WorkspaceApi | null = null;
 
   const list = () => [...byLabel.values()];
@@ -63,18 +92,40 @@ export function createPopoutSession(deps: PopoutSessionDeps): PopoutSession {
     }
   };
 
-  /** True when the window opened and is still open. */
-  const openWindow = async (entry: PopoutEntry): Promise<boolean> => {
+  const discard = (label: string, title: string) => {
+    discarded.add(label);
+    return deps.close(label).then(
+      () => true,
+      (e: unknown) => {
+        discarded.delete(label);
+        fail(`Could not close the "${title}" window`, e);
+        return false;
+      },
+    );
+  };
+
+  /**
+   * "open": the window opened and is still open. "closed": it closed before `open` resolved,
+   * or failed to open; its panel never left the dock. "stale": a reset happened meanwhile, so
+   * the entry belongs to a layout that is gone.
+   */
+  const openWindow = async (entry: PopoutEntry): Promise<"open" | "closed" | "stale"> => {
+    const started = generation;
+    const title = deps.titleOf(entry.panelId);
     opening.add(entry.instanceId);
     try {
-      const label = await deps.open(entry, deps.titleOf(entry.panelId));
-      if (closedEarly.delete(label)) return false;
+      const label = await deps.open(entry, title);
+      if (closedEarly.delete(label)) return started === generation ? "closed" : "stale";
+      if (started !== generation) {
+        void discard(label, title);
+        return "stale";
+      }
       byLabel.set(label, entry);
       changed();
-      return true;
+      return "open";
     } catch (e) {
-      fail(`Could not open "${deps.titleOf(entry.panelId)}" in a new window`, e);
-      return false;
+      fail(`Could not open "${title}" in a new window`, e);
+      return started === generation ? "closed" : "stale";
     } finally {
       opening.delete(entry.instanceId);
     }
@@ -93,7 +144,7 @@ export function createPopoutSession(deps: PopoutSessionDeps): PopoutSession {
         panelParams: panel.panelParams,
         linkGroup: panel.linkGroup,
       };
-      if (!(await openWindow(entry))) return;
+      if ((await openWindow(entry)) !== "open") return;
       if (!api?.getPanelState(panel.instanceId)) return;
       try {
         api.removePanel(panel.instanceId);
@@ -103,13 +154,57 @@ export function createPopoutSession(deps: PopoutSessionDeps): PopoutSession {
     },
 
     async restore(entries) {
+      const started = generation;
       for (const entry of entries) {
+        if (started !== generation) return;
         if (isOut(entry.instanceId)) continue;
-        if (!(await openWindow(entry))) redock(entry);
+        const result = await openWindow(entry);
+        if (result === "stale") return;
+        if (result === "closed") redock(entry);
       }
     },
 
+    adopt(windows) {
+      let adopted = false;
+      for (const { label, state } of windows) {
+        if (byLabel.has(label) || discarded.has(label)) continue;
+        if (!state) {
+          // Without its state the panel can't be tracked or re-docked; a dangling window is worse.
+          void discard(label, label);
+          continue;
+        }
+        byLabel.set(label, state);
+        adopted = true;
+        if (!api?.getPanelState(state.instanceId)) continue;
+        try {
+          api.removePanel(state.instanceId);
+        } catch (e) {
+          fail(`Could not remove "${deps.titleOf(state.panelId)}" from the dock`, e);
+        }
+      }
+      if (adopted) changed();
+    },
+
+    async reset() {
+      generation++;
+      const closing = [...byLabel];
+      byLabel.clear();
+      if (closing.length > 0) changed();
+      const closed = await Promise.all(
+        closing.map(([label, entry]) => discard(label, deps.titleOf(entry.panelId))),
+      );
+      // Still open: keep tracking it so closing it later re-docks the panel instead of losing it.
+      let kept = false;
+      closing.forEach(([label, entry], i) => {
+        if (closed[i]) return;
+        byLabel.set(label, entry);
+        kept = true;
+      });
+      if (kept) changed();
+    },
+
     handleClosed({ label, state }) {
+      if (discarded.delete(label)) return;
       const known = byLabel.get(label);
       if (!known) {
         // Closed while `open` was still in flight: openWindow sees this and keeps it docked.
