@@ -1,3 +1,4 @@
+pub mod api;
 pub mod commands;
 pub mod error;
 pub mod model;
@@ -45,8 +46,9 @@ pub fn run() {
             app.manage(commands::settings::SecretsState(secret_store));
             // Nothing in the app works without the HTTP client, so failing startup beats
             // launching a window whose every panel errors.
-            let service = service::build_default_service(Some(store), keys)?;
-            app.manage(service);
+            let service = Arc::new(service::build_default_service(Some(store), keys)?);
+            app.manage(Arc::clone(&service));
+            start_api(app.handle(), service);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -84,8 +86,54 @@ pub fn run() {
             windows::popout::close_popout,
             windows::popout::close_main_window,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // Only a running app may advertise a token; a crash leaves a stale file, which the
+            // SDK reports as "not running" (connection refused) and the next launch overwrites.
+            if matches!(event, tauri::RunEvent::Exit)
+                && let Ok(dir) = app.path().app_data_dir()
+                && let Err(e) = api::discovery::remove_discovery(&dir)
+            {
+                eprintln!("hbt api: could not remove the discovery file: {e}");
+            }
+        });
+}
+
+/// Starts the local API (docs/CONTRACTS.md, Local API) on the port from settings.json. A port
+/// in use (say, a second instance) disables the API for this session, logged, and leaves the
+/// other instance's api.json alone: the file is written only after the bind succeeds.
+fn start_api(app: &tauri::AppHandle, service: Arc<service::DataService>) {
+    let Ok(dir) = app.path().app_data_dir() else {
+        eprintln!("hbt api: no app data dir; local API disabled");
+        return;
+    };
+    let port = settings::SettingsStore::open(dir.join(settings::SETTINGS_FILE))
+        .map(|s| s.get().api_port)
+        .unwrap_or_else(|e| {
+            eprintln!("hbt api: could not read settings ({e}); using the default port");
+            None
+        })
+        .unwrap_or(settings::DEFAULT_API_PORT);
+    let version = app.package_info().version.to_string();
+    tauri::async_runtime::spawn(async move {
+        let listener = match api::bind(port).await {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("hbt api: cannot listen on 127.0.0.1:{port} ({e}); local API disabled");
+                return;
+            }
+        };
+        let token = api::discovery::new_token();
+        if let Err(e) = api::discovery::write_discovery(&dir, port, &token) {
+            eprintln!("hbt api: could not write the discovery file ({e}); local API disabled");
+            return;
+        }
+        let state = api::ApiState::new(service, token, version);
+        if let Err(e) = api::serve(listener, state, std::future::pending()).await {
+            eprintln!("hbt api: server stopped: {e}");
+        }
+    });
 }
 
 /// Opens `<app data>/hbt.duckdb`. If that fails (unwritable dir, a second instance holding

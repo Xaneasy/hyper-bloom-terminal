@@ -225,3 +225,44 @@ a key are skipped).
   fall-through failures → the last error.
 - `net::HttpClient::get(url, query) -> HttpResponse { status, body }`: errors only on transport
   failure or exhausted retries; 4xx bodies come back so providers can parse source error payloads.
+
+## Local API (M4)
+HTTP on `127.0.0.1:<port>` only (default 8765; `api_port` in `<app data>/settings.json`). Same
+`DataRequest` / `DataResponse` / `HbtError` shapes as IPC; every route goes through `DataService`.
+
+- **Discovery**: on startup the app writes `<app data>/api.json` (mode 0600, atomic) =
+  `{ "version": 1, "url": "http://127.0.0.1:8765", "port": 8765, "token": "<32 hex>", "pid": 123 }`.
+  Fresh token every launch (uuid v4, simple form). Removed on clean exit. App data dir =
+  macOS `~/Library/Application Support/com.hyperbloom.terminal`, Linux
+  `$XDG_DATA_HOME|~/.local/share/com.hyperbloom.terminal`, Windows `%APPDATA%\com.hyperbloom.terminal`.
+  SDK order: explicit args → env `HBT_API_URL` + `HBT_API_TOKEN` → api.json.
+- **Auth**: every route, `/v1/health` included, needs `Authorization: Bearer <token>`, compared in
+  constant time. Missing/wrong → 401 `{ "kind": "unauthorized", "message", "retryable": false }`.
+  No CORS headers are ever sent. Bodies over 1 MiB → 413.
+- **Errors**: body is the `HbtError` wire shape. Status: invalid_request 400, unauthorized 401,
+  not_found 404, rate_limited 429, missing_key / no_provider 503, network / provider / parse 502,
+  internal 500. Unknown route 404 with `kind: "not_found"`.
+
+| Route | Request | Response |
+|---|---|---|
+| `GET /v1/health` | | `{ "status": "ok", "version": "<app version>" }` |
+| `GET /v1/capabilities` | | `CapabilityStatus[]` |
+| `POST /v1/query` | `DataRequest` JSON | `DataResponse` |
+| `GET /v1/quote?symbol=AAPL` | | `DataResponse` (quote) |
+| `GET /v1/bars?symbol=AAPL&interval=1d&range=6mo` or `&start=..&end=..` | start/end RFC 3339 or `YYYY-MM-DD` (UTC midnight); range and start/end are exclusive; neither → `range=6mo`; interval default `1d` | `DataResponse` (bars) |
+| `POST /v1/sql` | `{ "sql": string, "limit"?: number }` | `{ "columns": [{ "name", "type" }], "rows": [[...]], "truncated": bool }` |
+| `POST /v1/export` | `{ "req": DataRequest, "format": ExportFormat }` | file bytes; `Content-Type` text/csv, application/vnd.apache.parquet or application/x-ndjson; `Content-Disposition: attachment; filename="<default_file_name>"` |
+
+`/v1/export` follows `export_data` (fetch through `query`, then the stored entry must be current)
+but writes to a temp file and streams it back instead of opening a dialog.
+
+### `/v1/sql` (read-only)
+- One statement. Parsed with DuckDB `json_serialize_sql`, so only SELECT queries (incl. WITH)
+  pass; anything else → `invalid_request`.
+- No file or network access: table functions are rejected except `range`, `generate_series`,
+  `unnest`; a table reference must name an existing table or view (so `FROM 'x.csv'`
+  replacement scans fail). Runs in a transaction that is always rolled back.
+- Row cap: `limit` default 10 000, max 100 000; `truncated` is true when more rows existed.
+- Values: integers and floats as JSON numbers (NaN/inf → null), booleans, strings, null;
+  TIMESTAMP as RFC 3339 UTC strings; DATE as `YYYY-MM-DD`; anything else as its DuckDB text form.
+- Tables: `bars`, `quotes`, `cache_entries` (schema in `src-tauri/src/store/schema.rs`).

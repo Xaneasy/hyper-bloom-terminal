@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use tauri::State;
 
 use crate::error::HbtError;
@@ -9,13 +11,13 @@ use crate::service::DataService;
 /// `Serialize` error type for commands.
 #[tauri::command]
 pub async fn query(
-    state: State<'_, DataService>,
+    state: State<'_, Arc<DataService>>,
     req: DataRequest,
 ) -> Result<DataResponse, HbtError> {
     state.query(req).await
 }
 
 #[tauri::command]
-pub fn list_capabilities(state: State<'_, DataService>) -> Vec<CapabilityStatus> {
+pub fn list_capabilities(state: State<'_, Arc<DataService>>) -> Vec<CapabilityStatus> {
     state.capabilities()
 }

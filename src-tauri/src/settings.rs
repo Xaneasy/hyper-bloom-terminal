@@ -23,7 +23,13 @@ pub const MAX_EMAIL_CHARS: usize = 254;
 pub struct Settings {
     /// Contact email for the SEC EDGAR User-Agent, which SEC requires of automated clients.
     pub edgar_contact: Option<String>,
+    /// Local API port (default `DEFAULT_API_PORT`). Edited in the file only; read at startup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_port: Option<u16>,
 }
+
+/// The local API's port when `api_port` is unset (docs/CONTRACTS.md, Local API).
+pub const DEFAULT_API_PORT: u16 = 8765;
 
 /// Absent field = unchanged; `null` or `""` = clear.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -193,6 +199,27 @@ mod tests {
         }
         let long = format!("{}@example.com", "a".repeat(MAX_EMAIL_CHARS));
         assert!(validate_email(&long).is_err());
+    }
+
+    #[test]
+    fn api_port_is_read_from_the_file_and_kept_by_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        std::fs::write(&path, r#"{"api_port": 9001}"#).unwrap();
+        let mut store = SettingsStore::open(&path).unwrap();
+        assert_eq!(store.get().api_port, Some(9001));
+        store
+            .update(patch(json!({"edgar_contact": "me@example.com"})))
+            .unwrap();
+        assert_eq!(
+            SettingsStore::open(&path).unwrap().get().api_port,
+            Some(9001)
+        );
+        // Unset stays out of the JSON, so the settings command's shape is unchanged.
+        assert_eq!(
+            serde_json::to_value(Settings::default()).unwrap(),
+            json!({"edgar_contact": null})
+        );
     }
 
     #[test]

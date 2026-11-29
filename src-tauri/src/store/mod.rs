@@ -7,6 +7,7 @@
 mod cache;
 mod export;
 mod schema;
+mod sql;
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -20,6 +21,7 @@ use crate::model::Delay;
 
 pub use cache::{request_key, ttl_for};
 pub use export::ExportFormat;
+pub use sql::{DEFAULT_SQL_LIMIT, MAX_SQL_LIMIT, SqlColumn, SqlResult};
 
 /// The app's DuckDB database. One connection behind a mutex: `duckdb::Connection` is `Send`
 /// but not `Sync`, and DuckDB allows only one read-write process per file anyway, so a single

@@ -26,7 +26,7 @@ pub struct ExportResult {
 #[tauri::command]
 pub async fn export_data(
     app: AppHandle,
-    state: State<'_, DataService>,
+    state: State<'_, Arc<DataService>>,
     req: DataRequest,
     format: ExportFormat,
 ) -> Result<Option<ExportResult>, HbtError> {
@@ -63,7 +63,7 @@ pub async fn export_data(
 
 /// The documented rejection (docs/CONTRACTS.md) when the fetch succeeded but the store doesn't
 /// hold it. DataService logs the write-back failure itself.
-fn not_saved_error() -> HbtError {
+pub(crate) fn not_saved_error() -> HbtError {
     HbtError::Internal(
         "the data was fetched but the local store could not save it (see logs), \
          so there is nothing to export"
@@ -89,7 +89,7 @@ pub fn ensure_stored_is_current(
 /// The stored entry's fetched_at. `get_any` also returns `None` when another request has since
 /// replaced rows inside the entry's window; that is treated as not stored too, since the export
 /// would then not be the rows the panel showed.
-async fn stored_fetched_at(
+pub(crate) async fn stored_fetched_at(
     store: Arc<Store>,
     req: DataRequest,
 ) -> HbtResult<Option<DateTime<Utc>>> {

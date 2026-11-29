@@ -36,6 +36,10 @@ tauri-plugin-store = "2.5.1"
 tauri-plugin-dialog = "2.8.4"
 uuid = { version = "1.29.3", features = ["v4"] }
 keyring = "4.2.0"
+# Local API (M4). Default features (http1, json, query, tokio) are what we use; no `ws` until M8.
+axum = "0.8"
+# Constant-time comparison of the API token.
+subtle = "2.6"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -48,3 +52,5 @@ strip = true
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# `ServiceExt::oneshot` drives the router in tests without a socket.
+tower = { version = "0.5", features = ["util"] }
