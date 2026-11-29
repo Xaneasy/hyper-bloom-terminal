@@ -1,0 +1,206 @@
+import { useState } from "react";
+import {
+  Bubble,
+  BubbleBody,
+  ErrorState,
+  PanelHeader,
+  ProvenanceBadge,
+  provenanceDetail,
+} from "../../components";
+import type { HbtError } from "../../lib/types";
+import { useDataQuery, type UseDataQueryResult } from "../../lib/useDataQuery";
+import type { PanelProps } from "../registry";
+import { addSymbol, removeSymbol, watchlistRequest, type WatchlistParams } from "./params";
+import { buildRows, type WatchRow } from "./rows";
+import "./Watchlist.css";
+
+// Same cadence as the Quote panel: one batched request per poll, well inside Yahoo's tolerance.
+const REFRESH_MS = 30_000;
+
+export function WatchlistPanel({ params, onParamsChange }: PanelProps<WatchlistParams>) {
+  const query = useDataQuery(watchlistRequest(params), { refreshMs: REFRESH_MS });
+  const [inputError, setInputError] = useState<HbtError | null>(null);
+  const provenance = query.data?.kind === "quotes" ? query.data.provenance : null;
+
+  return (
+    <Bubble aria-label="Watchlist">
+      <PanelHeader
+        title="Watchlist"
+        mnemonic="MON"
+        actions={
+          <>
+            {provenance && <ProvenanceBadge provenance={provenance} />}
+            <AddSymbol
+              onAdd={(raw) => {
+                const edit = addSymbol(params.symbols, raw);
+                setInputError(edit.ok ? null : edit.error);
+                if (edit.ok) onParamsChange({ ...params, symbols: edit.symbols });
+                return edit.ok;
+              }}
+              onEdit={() => setInputError(null)}
+            />
+          </>
+        }
+      />
+      <BubbleBody>
+        {inputError && <ErrorState error={inputError} />}
+        <WatchlistBody
+          params={params}
+          query={query}
+          onSelect={(symbol) => onParamsChange({ ...params, symbol })}
+          onRemove={(symbol) =>
+            onParamsChange({ ...params, symbols: removeSymbol(params.symbols, symbol) })
+          }
+        />
+      </BubbleBody>
+    </Bubble>
+  );
+}
+
+export interface WatchlistBodyProps {
+  params: WatchlistParams;
+  query: Pick<UseDataQueryResult, "status" | "data" | "error" | "refetch">;
+  onSelect: (symbol: string) => void;
+  onRemove: (symbol: string) => void;
+}
+
+/** State machine for the panel body, split out so each state renders testably. */
+export function WatchlistBody({ params, query, onSelect, onRemove }: WatchlistBodyProps) {
+  const { status, data, error, refetch } = query;
+
+  if (params.symbols.length === 0) {
+    return (
+      <p className="hbt-watchlist__empty">
+        Your watchlist is empty. Type a symbol above and press Enter to track it.
+      </p>
+    );
+  }
+
+  if (data && data.kind !== "quotes") {
+    return (
+      <ErrorState
+        error={{
+          kind: "internal",
+          message: `Expected a quotes response, got "${data.kind}"`,
+          retryable: false,
+        }}
+      />
+    );
+  }
+
+  // A whole-request failure with nothing to show has no rows to attach it to.
+  if (!data && status === "error" && error) return <ErrorState error={error} onRetry={refetch} />;
+
+  const rows = buildRows(params.symbols, data);
+  return (
+    <>
+      {/* A failed refresh keeps the last good rows on screen; their badge shows how old they are. */}
+      {data && status === "error" && error && <ErrorState error={error} onRetry={refetch} />}
+      <ul className="hbt-watchlist" aria-label="Watchlist symbols">
+        {rows.map((row) => (
+          <WatchlistRow
+            key={row.symbol}
+            row={row}
+            selected={row.symbol === params.symbol}
+            onSelect={onSelect}
+            onRemove={onRemove}
+            onRetry={refetch}
+          />
+        ))}
+      </ul>
+    </>
+  );
+}
+
+export interface WatchlistRowProps {
+  row: WatchRow;
+  selected: boolean;
+  onSelect: (symbol: string) => void;
+  onRemove: (symbol: string) => void;
+  onRetry: () => void;
+}
+
+export function WatchlistRow({ row, selected, onSelect, onRemove, onRetry }: WatchlistRowProps) {
+  return (
+    <li className="hbt-watchlist__row" data-selected={selected} data-state={row.state}>
+      <button
+        type="button"
+        className="hbt-watchlist__select"
+        aria-pressed={selected}
+        title={row.state === "ok" ? provenanceDetail(row.provenance) : undefined}
+        onClick={() => onSelect(row.symbol)}
+      >
+        <span className="hbt-watchlist__symbol">{row.symbol}</span>
+        {row.state === "ok" && (
+          <>
+            <span className="hbt-watchlist__last num">{row.last}</span>
+            <span
+              className={`hbt-watchlist__change num ${row.direction}`}
+              data-direction={row.direction}
+            >
+              {row.change}
+            </span>
+            <span
+              className={`hbt-watchlist__change num ${row.direction}`}
+              data-direction={row.direction}
+            >
+              {row.changePct}
+            </span>
+          </>
+        )}
+        {row.state === "loading" && (
+          <span className="hbt-watchlist__note" role="status">
+            Loading…
+          </span>
+        )}
+        {row.state === "error" && (
+          <span className="hbt-watchlist__note hbt-watchlist__note--error" role="alert">
+            {row.error.kind}: {row.error.message}
+          </span>
+        )}
+      </button>
+      {row.state === "error" && row.error.retryable && (
+        <button type="button" className="hbt-watchlist__action" onClick={onRetry}>
+          Retry
+        </button>
+      )}
+      <button
+        type="button"
+        className="hbt-watchlist__action"
+        aria-label={`Remove ${row.symbol}`}
+        onClick={() => onRemove(row.symbol)}
+      >
+        ×
+      </button>
+    </li>
+  );
+}
+
+function AddSymbol({ onAdd, onEdit }: { onAdd: (raw: string) => boolean; onEdit: () => void }) {
+  const [draft, setDraft] = useState("");
+  return (
+    <form
+      className="hbt-watchlist__add"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (draft.trim() === "") return;
+        // Cleared only on success, so a rejected symbol stays editable.
+        if (onAdd(draft)) setDraft("");
+      }}
+    >
+      <input
+        className="hbt-watchlist__input num"
+        aria-label="Add symbol"
+        placeholder="Add symbol"
+        value={draft}
+        spellCheck={false}
+        autoComplete="off"
+        autoCapitalize="characters"
+        onChange={(e) => {
+          setDraft(e.currentTarget.value.toUpperCase());
+          onEdit();
+        }}
+      />
+    </form>
+  );
+}

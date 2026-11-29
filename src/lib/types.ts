@@ -66,13 +66,32 @@ export interface Quote {
   market_time: string | null;
 }
 
+/**
+ * One symbol of a quotes batch: `quote` + `provenance` on success, `error` on failure, never
+ * both. `symbol` is always the normalized request symbol.
+ */
+export interface QuoteItem {
+  symbol: string;
+  quote: Quote | null;
+  provenance: Provenance | null;
+  error: HbtError | null;
+}
+
+/** The envelope's provenance is the stalest of the succeeded items (source "mixed" if several). */
+export interface QuoteBatch {
+  items: QuoteItem[];
+}
+
 export type DataRequest =
   | { kind: "quote"; symbol: string }
+  /** 1..50 symbols; Rust de-duplicates and normalizes, answering one item per distinct symbol. */
+  | { kind: "quotes"; symbols: string[] }
   | { kind: "bars"; symbol: string; interval: Interval; span: Span };
 
 /** Internally tagged: the Envelope fields sit next to `kind`. */
 export type DataResponse =
   | { kind: "quote"; data: Quote; provenance: Provenance }
+  | { kind: "quotes"; data: QuoteBatch; provenance: Provenance }
   | { kind: "bars"; data: BarSeries; provenance: Provenance };
 
 export type Capability = "quote" | "bars";

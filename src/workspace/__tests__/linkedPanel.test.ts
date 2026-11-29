@@ -60,7 +60,7 @@ describe("a bad stored layout", () => {
       const params = effectivePanelParams(chart, raw, "red", { red: "MSFT" }) as ChartParams;
       expect(isValidCombo(params.range, params.interval)).toBe(true);
       expect(Array.isArray(params.indicators)).toBe(true);
-      expect(chartRequest(params)?.symbol).toBe("MSFT");
+      expect(chartRequest(params)).toMatchObject({ kind: "bars", symbol: "MSFT" });
     }
   });
 });

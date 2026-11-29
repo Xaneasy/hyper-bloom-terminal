@@ -4,6 +4,7 @@ import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
 import { toHbtError } from "./lib/ipc";
 import type { HbtError } from "./lib/types";
 import { useCapabilities } from "./lib/useCapabilities";
+import { CommandPalette, type PaletteHost } from "./palette";
 import { panels } from "./panels";
 import { initLinkSync } from "./state/linkStore";
 import {
@@ -29,6 +30,7 @@ import {
   popOutPanel,
 } from "./workspace/popout";
 import { POPOUT_LABEL_PREFIX, type ExistingPopout } from "./workspace/popoutSession";
+import { broadcastLinkSymbol } from "./workspace/linkedPanel";
 import { applyLayout } from "./workspace/workspaceApi";
 import "./App.css";
 
@@ -226,6 +228,17 @@ function App() {
       ? `Could not load provider status: ${capabilities.error.message}`
       : null);
 
+  // The palette acts on the live workspace; null until dockview has reported ready.
+  const getPaletteHost = useCallback((): PaletteHost | null => {
+    const api = apiRef.current;
+    if (!api) return null;
+    return {
+      panels: () => api.listPanels(),
+      openPanel: (panelId, params, linkGroup) => void api.addPanel(panelId, params, { linkGroup }),
+      setGroupSymbol: (group, symbol) => broadcastLinkSymbol(group, symbol, report),
+    };
+  }, [report]);
+
   const requireApi = () => {
     const api = apiRef.current;
     if (!api) throw new Error("The workspace is still loading.");
@@ -275,6 +288,7 @@ function App() {
           />
         )}
       </main>
+      <CommandPalette registry={panels} getHost={getPaletteHost} onError={report} />
     </div>
   );
 }

@@ -290,12 +290,15 @@ describe("createPopoutSession", () => {
 });
 
 describe("buildDefaultLayout", () => {
-  it("puts the chart in the center and the quote to its right, both on red", () => {
+  it("puts the chart in the center, the watchlist left and the quote right, all on red", () => {
     const { api, adds } = fakeApi();
     buildDefaultLayout(api);
-    expect(adds.map((a) => a.panelId)).toEqual(["chart", "quote"]);
-    const [chartAdd, quoteAdd] = adds;
+    expect(adds.map((a) => a.panelId)).toEqual(["chart", "watchlist", "quote"]);
+    const [chartAdd, watchAdd, quoteAdd] = adds;
     expect(chartAdd.opts?.linkGroup).toBe("red");
+    expect(watchAdd.opts?.linkGroup).toBe("red");
+    expect(watchAdd.opts?.position).toEqual({ direction: "left", referenceInstanceId: "gen-1" });
+    expect(watchAdd.panelParams).toMatchObject({ symbol: "AAPL" });
     expect(quoteAdd.opts?.linkGroup).toBe("red");
     expect(quoteAdd.opts?.position).toEqual({ direction: "right", referenceInstanceId: "gen-1" });
     expect(chartAdd.panelParams).toMatchObject({ symbol: "AAPL", range: "6mo", interval: "1d" });

@@ -1,5 +1,6 @@
 import { DEFAULT_CHART_PARAMS, type ChartParams } from "../panels/chart";
 import { DEFAULT_QUOTE_PARAMS, type QuoteParams } from "../panels/quote";
+import { DEFAULT_WATCHLIST_PARAMS } from "../panels/watchlist";
 import type { WorkspaceApi } from "./types";
 
 /**
@@ -8,11 +9,19 @@ import type { WorkspaceApi } from "./types";
  * out; each milestone's wiring task fills in its slot below.
  */
 export function buildDefaultLayout(api: WorkspaceApi): void {
-  // SLOT Watchlist (M3): left of the chart.
-
   // The chart goes in first so it owns the center; everything else is placed relative to it.
   const chartParams: ChartParams = { ...DEFAULT_CHART_PARAMS, symbol: "AAPL" };
   const chartId = api.addPanel("chart", chartParams, { linkGroup: "red" });
+
+  api.addPanel(
+    "watchlist",
+    { ...DEFAULT_WATCHLIST_PARAMS, symbol: "AAPL" },
+    {
+      linkGroup: "red",
+      position: { direction: "left", referenceInstanceId: chartId },
+      initialSize: { width: 300 },
+    },
+  );
 
   const quoteParams: QuoteParams = { ...DEFAULT_QUOTE_PARAMS, symbol: "AAPL" };
   api.addPanel("quote", quoteParams, {

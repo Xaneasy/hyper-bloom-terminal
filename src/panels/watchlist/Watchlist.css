@@ -1,0 +1,110 @@
+.hbt-watchlist {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hbt-watchlist__row {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.hbt-watchlist__row[data-selected="true"] {
+  background: var(--bg-active);
+}
+
+.hbt-watchlist__select {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(64px, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.hbt-watchlist__select:hover {
+  background: var(--bg-hover);
+}
+
+.hbt-watchlist__select:focus-visible,
+.hbt-watchlist__action:focus-visible,
+.hbt-watchlist__input:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.hbt-watchlist__symbol {
+  font-family: var(--font-mono);
+  font-weight: var(--weight-semibold);
+}
+
+.hbt-watchlist__last,
+.hbt-watchlist__change {
+  text-align: right;
+}
+
+.hbt-watchlist__change.up {
+  color: var(--up);
+}
+
+.hbt-watchlist__change.down {
+  color: var(--down);
+}
+
+.hbt-watchlist__change.flat {
+  color: var(--flat);
+}
+
+.hbt-watchlist__note {
+  grid-column: 2 / -1;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.hbt-watchlist__note--error {
+  color: var(--status-error);
+}
+
+.hbt-watchlist__action {
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.hbt-watchlist__action:hover {
+  color: var(--text-primary);
+}
+
+.hbt-watchlist__empty {
+  margin: 0;
+  padding: var(--space-5);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.hbt-watchlist__add {
+  display: flex;
+}
+
+.hbt-watchlist__input {
+  width: 110px;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-1);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
