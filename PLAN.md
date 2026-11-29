@@ -214,6 +214,7 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 
 ## Checkpoints
 - M1 build: b76f329 — M1 reviewed: 4d02d1f
+- M2 build: addfb26 — M2 recovered fixes (uncommitted work from a lost run, gate green): 59cb3ec
 
 ## Autonomy (filled in during prep, 2026-11-29)
 - Approved dependencies: the shortlist in docs/RESEARCH.md + every item under "Dependencies by milestone"
@@ -278,6 +279,9 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - In-app scripting / backtest panel — biggest effort, quants already do this in Python via the SDK.
 
 ## Log
+- 2026-11-29 M2 review: found ~2k lines of uncommitted review fixes + not_found fall-through from an unlogged
+  run; check.sh green (421 vitest, 183 cargo) → committed 7268509, 59cb3ec. Fresh M2 review (round 1) running
+  over bdc29c0..59cb3ec.
 - 2026-11-29 Recovery: iCloud evicted the Desktop copy (38 GB of build output filled the disk; a stray
   src-tauri/target came from cargo run at the repo root). Repo re-cloned to ~/Developer/hyper-bloom-terminal
   (symlinked from claude-dev/projects). The unpushed M2 review findings and the partial fixes from 3 fix agents
