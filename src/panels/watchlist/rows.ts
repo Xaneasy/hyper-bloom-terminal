@@ -46,11 +46,24 @@ function itemRow(item: QuoteItem): WatchRow {
  * One row per listed symbol, in list order. A symbol the response doesn't cover yet (just
  * added, or no response) is "loading"; nothing from a response is shown under another symbol.
  */
-export function buildRows(symbols: readonly string[], data: DataResponse | undefined): WatchRow[] {
+export function buildRows(
+  symbols: readonly string[],
+  data: DataResponse | undefined,
+  /** The query's error: a symbol the (old) response lacks shows it rather than loading forever. */
+  error?: HbtError | null,
+): WatchRow[] {
   const items = new Map<string, QuoteItem>();
   if (data?.kind === "quotes") for (const item of data.data.items) items.set(item.symbol, item);
   return symbols.map((symbol) => {
     const item = items.get(symbol);
-    return item ? itemRow(item) : { state: "loading", symbol };
+    if (item) return itemRow(item);
+    return error ? { state: "error", symbol, error } : { state: "loading", symbol };
   });
+}
+
+/** True when the response holds exactly the listed symbols (so its header provenance applies). */
+export function responseMatches(symbols: readonly string[], data: DataResponse | undefined) {
+  if (data?.kind !== "quotes") return false;
+  const have = new Set(data.data.items.map((i) => i.symbol));
+  return have.size === symbols.length && symbols.every((s) => have.has(s));
 }

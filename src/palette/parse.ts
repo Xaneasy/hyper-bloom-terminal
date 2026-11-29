@@ -261,7 +261,9 @@ export function tokenize(query: string): string[] {
   if (tokens.length > 1 && tokens[tokens.length - 1] === "GO") tokens = tokens.slice(0, -1);
   const meaningful = tokens.filter((t) => !FILLER_WORDS.has(t));
   if (meaningful.length === 0) return tokens;
-  const others = meaningful.filter((t) => !TICKER_FILLER_WORDS.has(t));
+  // "ON US Equity DES": a ticker-like word inside a Bloomberg security is the ticker, not filler.
+  const security = new Set(findBloomberg(meaningful)?.consumed);
+  const others = meaningful.filter((t, i) => security.has(i) || !TICKER_FILLER_WORDS.has(t));
   return others.length >= 2 ? others : meaningful;
 }
 

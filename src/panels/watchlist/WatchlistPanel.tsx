@@ -11,7 +11,7 @@ import type { HbtError } from "../../lib/types";
 import { useDataQuery, type UseDataQueryResult } from "../../lib/useDataQuery";
 import type { PanelProps } from "../registry";
 import { addSymbol, removeSymbol, watchlistRequest, type WatchlistParams } from "./params";
-import { buildRows, type WatchRow } from "./rows";
+import { buildRows, responseMatches, type WatchRow } from "./rows";
 import "./Watchlist.css";
 
 const MIN_REFRESH_MS = 30_000;
@@ -31,7 +31,11 @@ export function WatchlistPanel({ params, onParamsChange }: PanelProps<WatchlistP
     keepPreviousData: true,
   });
   const [inputError, setInputError] = useState<HbtError | null>(null);
-  const provenance = query.data?.kind === "quotes" ? query.data.provenance : null;
+  // Kept-over data from the previous list would label the new list with the wrong age.
+  const provenance =
+    query.data?.kind === "quotes" && responseMatches(params.symbols, query.data)
+      ? query.data.provenance
+      : null;
 
   return (
     <Bubble aria-label="Watchlist">
@@ -102,7 +106,7 @@ export function WatchlistBody({ params, query, onSelect, onRemove }: WatchlistBo
   // A whole-request failure with nothing to show has no rows to attach it to.
   if (!data && status === "error" && error) return <ErrorState error={error} onRetry={refetch} />;
 
-  const rows = buildRows(params.symbols, data);
+  const rows = buildRows(params.symbols, data, status === "error" ? error : null);
   return (
     <>
       {/* A failed refresh keeps the last good rows on screen; their badge shows how old they are. */}

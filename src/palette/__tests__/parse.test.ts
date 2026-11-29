@@ -53,6 +53,10 @@ describe("parseQuery: short tickers and filler-word tickers", () => {
     ["chart for AAPL", "chart", "AAPL"],
     ["chart on AAPL", "chart", "AAPL"],
     ["show me the AAPL chart", "chart", "AAPL"],
+    ["ON US Equity DES", "quote", "ON"],
+    ["IN US Equity DES", "quote", "IN"],
+    ["AAPL US Equity DES", "quote", "AAPL"],
+    ["chart on AAPL US Equity", "chart", "AAPL"],
   ];
   it.each(cases)("%s -> open %s on %s", (query, panelId, symbol) => {
     expect(top(query)).toMatchObject({ kind: "open_panel", panelId, symbol });
@@ -61,6 +65,9 @@ describe("parseQuery: short tickers and filler-word tickers", () => {
   it("tokenize keeps ticker-like filler unless two other tokens remain", () => {
     expect(tokenize("on chart")).toEqual(["ON", "CHART"]);
     expect(tokenize("chart on aapl")).toEqual(["CHART", "AAPL"]);
+    expect(tokenize("on us equity")).toEqual(["ON", "US", "EQUITY"]);
+    expect(top("ON US Equity")).toMatchObject({ kind: "set_symbol", symbol: "ON" });
+    expect(top("IN US Equity")).toMatchObject({ kind: "set_symbol", symbol: "IN" });
   });
 });
 

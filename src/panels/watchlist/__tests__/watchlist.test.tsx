@@ -16,6 +16,7 @@ import {
   watchlistRequest,
   WatchlistBody,
 } from "..";
+import { responseMatches } from "../rows";
 
 // Test-only values, built inline. App code never contains quotes.
 const provenance: Provenance = {
@@ -218,6 +219,21 @@ describe("buildRows", () => {
     expect(rows[1]).toEqual({ state: "loading", symbol: "NEW" });
   });
 
+  it("shows the query error on symbols the old response lacks, keeping covered rows", () => {
+    const error = { kind: "network", message: "offline", retryable: true } as const;
+    const rows = buildRows(["A", "NEW"], response([item("A", 1, 1)]), error);
+    expect(rows[0].state).toBe("ok");
+    expect(rows[1]).toEqual({ state: "error", symbol: "NEW", error });
+  });
+
+  it("matches the header provenance to the listed symbols only", () => {
+    const data = response([item("A", 1, 1), item("B", 1, 1)]);
+    expect(responseMatches(["B", "A"], data)).toBe(true);
+    expect(responseMatches(["A", "B", "C"], data)).toBe(false);
+    expect(responseMatches(["A"], data)).toBe(false);
+    expect(responseMatches(["A"], undefined)).toBe(false);
+  });
+
   it("flags an item with neither quote nor error", () => {
     const empty: QuoteItem = { symbol: "A", quote: null, provenance: null, error: null };
     expect(buildRows(["A"], response([empty]))[0].state).toBe("error");
@@ -268,6 +284,18 @@ describe("WatchlistBody", () => {
       refetch: vi.fn(),
     });
     expect(html).toContain("not_found: no such symbol");
+    expect(html).toContain("+1.00%");
+  });
+
+  it("shows an error row, not loading, for a new symbol when the refresh failed", () => {
+    const html = render(["AAPL", "NEW"], {
+      status: "error",
+      data: response([item("AAPL", 1, 1)]),
+      error: { kind: "network", message: "offline", retryable: true },
+      refetch: vi.fn(),
+    });
+    expect(html).toContain('data-state="error"');
+    expect(html).not.toContain("Loading");
     expect(html).toContain("+1.00%");
   });
 

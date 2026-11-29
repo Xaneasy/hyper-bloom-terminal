@@ -193,6 +193,8 @@ impl KeyPresence for MemorySecretStore {
 pub struct KeychainSecretStore {
     service: String,
     presence: Mutex<HashMap<KeyName, bool>>,
+    /// Serializes cache-miss keychain reads; never held together with a keychain write.
+    read_gate: Mutex<()>,
 }
 
 impl Default for KeychainSecretStore {
@@ -212,6 +214,7 @@ impl KeychainSecretStore {
         Self {
             service: service.into(),
             presence: Mutex::new(HashMap::new()),
+            read_gate: Mutex::new(()),
         }
     }
 
@@ -281,20 +284,33 @@ impl SecretStore for KeychainSecretStore {
     }
 
     fn has(&self, name: KeyName) -> bool {
-        if let Some(&present) = lock(&self.presence).get(&name) {
-            return present;
-        }
-        // The keychain read runs without the lock so a slow or prompting keychain can't block
-        // other callers; app setup warms the cache off the async workers (`warm_presence`).
         // A failed read (locked keychain, denied prompt) is cached as absent rather than
         // retried on every query; saving the key again in Settings fixes it.
-        let present = match self.read(name) {
+        self.has_with(name, || match self.read(name) {
             Ok(value) => value.is_some(),
             Err(e) => {
                 eprintln!("hbt secrets: {}; treating {name} as absent", e.message());
                 false
             }
-        };
+        })
+    }
+}
+
+impl KeychainSecretStore {
+    /// Cache lookup with `read` on a miss. The read runs without the presence lock so a slow or
+    /// prompting keychain can't block other callers (app setup warms the cache off the async
+    /// workers, see `warm_presence`), but under `read_gate` so concurrent misses for a key don't
+    /// each hit the keychain and raise duplicate prompts.
+    fn has_with(&self, name: KeyName, read: impl FnOnce() -> bool) -> bool {
+        if let Some(&present) = lock(&self.presence).get(&name) {
+            return present;
+        }
+        let _gate = lock(&self.read_gate);
+        // Another caller may have filled the cache while this one waited.
+        if let Some(&present) = lock(&self.presence).get(&name) {
+            return present;
+        }
+        let present = read();
         // A set/delete may have landed during the read; its entry is newer, so keep it.
         *lock(&self.presence).entry(name).or_insert(present)
     }
@@ -423,6 +439,37 @@ mod tests {
         assert!(!presence.has_key("unknown_provider"));
         store.delete(KeyName::AlpacaKeyId).unwrap();
         assert!(!presence.has_key("alpaca_key_id"));
+    }
+
+    #[test]
+    fn concurrent_cache_misses_read_the_keychain_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let store = KeychainSecretStore::with_service("com.hyperbloom.terminal.unused");
+        let reads = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    let present = store.has_with(KeyName::Fred, || {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        true
+                    });
+                    assert!(present);
+                });
+            }
+        });
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_set_during_a_slow_read_wins() {
+        let store = KeychainSecretStore::with_service("com.hyperbloom.terminal.unused");
+        let present = store.has_with(KeyName::Fred, || {
+            // Stands in for a set() that lands while the keychain read is in flight.
+            lock(&store.presence).insert(KeyName::Fred, true);
+            false
+        });
+        assert!(present);
     }
 
     /// Touches the real OS keychain, which on macOS can show a prompt and hang an unattended
