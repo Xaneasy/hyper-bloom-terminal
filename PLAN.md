@@ -101,13 +101,13 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 ### M2: Workspace engine, store, Chart, pop-out — [done] (tasks in PLAN-archive.md)
 ### M3: Command palette, Settings + keys, Watchlist, plug-in empty states — [done] (tasks in PLAN-archive.md)
 
-### M4: Local API + Python SDK (L) — done when: with the app running, `pip install -e sdk/python` works; `hbt.bdh("AAPL","close",start,end)` equals the Chart panel data (pytest -m live); bdp, bdib, `hbt.sql()` work; no-token → 401; "Copy as Python" from Quote/Chart/Watchlist runs as-is — [todo]
-- [ ] T4.1 axum API on 127.0.0.1:port, per-launch token in `<app data>/api.json` (0600), bearer auth (constant-time), /v1/health, /capabilities, /query, /bars, /quote, /sql, /export; tower tests — files: src-tauri/src/api/* — (parallel: yes)
-- [ ] T4.2 Read-only SQL (SELECT/WITH only, external access off, row cap); tests — files: src-tauri/src/store/sql.rs — (parallel: yes)
-- [ ] T4.3 SDK `hyperbloom`: client (discovery), blp.py (bdp/bdh/bdib, xbbg ticker parsing, PX_LAST aliases), modern.py, frames.py (pandas/polars + provenance), errors — files: sdk/python/* — (parallel: yes)
-- [ ] T4.4 SDK tests (MockTransport + recorded API fixtures, live marker) — files: sdk/python/tests/*, scripts/record_sdk_fixtures.py — (parallel: no, after T4.1+T4.3)
-- [ ] T4.5 PanelMenu: export + Copy as Python; python.ts builders; snapshot tests — files: src/lib/python.ts, src/components/PanelMenu.tsx, panel defs — (parallel: yes)
-- [ ] T4.6 Wiring (spawn API, port setting, pytest in check.sh, README SDK section) — (parallel: no)
+### M4: Local API + Python SDK (L) — done when: with the app running, `pip install -e sdk/python` works; `hbt.bdh("AAPL","close",start,end)` equals the Chart panel data (pytest -m live); bdp, bdib, `hbt.sql()` work; no-token → 401; "Copy as Python" from Quote/Chart/Watchlist runs as-is — [in progress]
+- [x] T4.1 axum API on 127.0.0.1:port, per-launch token in `<app data>/api.json` (0600), bearer auth (constant-time), /v1/health, /capabilities, /query, /bars, /quote, /sql, /export; tower tests — files: src-tauri/src/api/* — (parallel: yes)
+- [x] T4.2 Read-only SQL (SELECT/WITH only, external access off, row cap); tests — files: src-tauri/src/store/sql.rs — (parallel: yes)
+- [x] T4.3 SDK `hyperbloom`: client (discovery), blp.py (bdp/bdh/bdib, xbbg ticker parsing, PX_LAST aliases), modern.py, frames.py (pandas/polars + provenance), errors — files: sdk/python/* — (parallel: yes)
+- [x] T4.4 SDK tests (MockTransport + recorded API fixtures, live marker) — files: sdk/python/tests/*, scripts/record_sdk_fixtures.sh (cargo ignored test replays recorded Yahoo fixtures through the real API) — (parallel: no, after T4.1+T4.3)
+- [x] T4.5 PanelMenu: export + Copy as Python; python.ts builders; snapshot tests — files: src/lib/python.ts, src/components/PanelMenu.tsx, panel defs — (parallel: yes)
+- [x] T4.6 Wiring (spawn API, port setting, pytest in check.sh, README SDK section) — (parallel: no)
 
 ### M5: Markets breadth via Yahoo (M) — done when: WEI, MOST, WCRS, Commodities/Futures, IMAP show real delayed-labelled data; crumb session recovers from invalid crumb (test); default layout has Market overview + Movers; SDK reaches new datasets — [todo]
 - [ ] T5.1 Yahoo cookie+crumb session w/ refresh — files: src-tauri/src/providers/yahoo/session.rs — (parallel: yes)
@@ -191,6 +191,7 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - M1 build: b76f329 — M1 reviewed: 4d02d1f
 - M2 build: addfb26 — M2 recovered fixes: 59cb3ec — M2 reviewed: 2c3dc82
 - M3 build: a522599 — M3 reviewed: 55cabcb
+- M4 build: e0df88e
 
 ## Autonomy (filled in during prep, 2026-11-29)
 - Approved dependencies: the shortlist in docs/RESEARCH.md + every item under "Dependencies by milestone"
@@ -245,7 +246,6 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
   optional contract field when the UI shows a retry countdown.
 - M1 review: tokio `net`/`io-util` features only serve test servers; move to dev-deps once nothing in lib needs them
   (the M4 axum API will need `net` anyway).
-- M1 review: `quotePython` always appends " US Equity" (wrong for FX/crypto). Fix with real ticker parsing in M4 (T4.3/T4.5).
 - M1 review: `check_no_mock.sh` is name-based; hard-coded numbers would pass it. Reviewers keep checking by eye.
 - M1 review r2: zero/past `Retry-After` on every 429 uses the full retry budget back-to-back (server said "now";
   only the host limiter spaces them). Consider `policy.backoff(attempt)` as a floor.
@@ -266,6 +266,7 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - In-app scripting / backtest panel — biggest effort, quants already do this in Python via the SDK.
 
 ## Log
+- 2026-11-30 M4 build (e0df88e): axum API + read-only SQL (json_serialize_sql AST check), SDK (47 pytest from recorded fixtures), PanelMenu export/Copy as Python, wiring. Gate green (648 vitest, ~300 cargo, 47 pytest). Review r1 next.
 - 2026-11-30 M3 done (55cabcb): review r1 High = 50-symbol quote batch starved the Yahoo limiter (now cap 3 in flight + test); Mediums fixed: watchlist kept rows across edits + error rows, short/Bloomberg tickers (C, T, ON US Equity), plug-in panels read list_plugins, single keychain read per key. r2 clean. Gate: ~640 vitest, 260 cargo. `graphify update .` not allowlisted in -p mode (graph stale). Morning visual checks: Cmd+K "AAPL chart"/"AAPL GP"/"AAPL US Equity DES"; Settings → save a Finnhub key (Keychain Access shows com.hyperbloom.terminal), remove it; EDGAR contact persists across restart; Watchlist real quotes, row click drives Chart/Quote; open the 6 plug-in panels (IB, EMSX, L2, WIRE, BOND, ESG).
 - 2026-11-30 M3 build (a522599): finished partial run (Quotes batch via per-symbol Quote, keychain SecretStore, settings.json, list_plugins, cmdk palette, Settings/Watchlist/6 plug-in panels, docs/PLUGINS.md). Gate green (609 vitest, 266 cargo). Review r1 next.
 - 2026-11-29 M2 review: found ~2k lines of uncommitted review fixes + not_found fall-through from an unlogged
