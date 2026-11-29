@@ -14,11 +14,22 @@ import { addSymbol, removeSymbol, watchlistRequest, type WatchlistParams } from 
 import { buildRows, type WatchRow } from "./rows";
 import "./Watchlist.css";
 
-// Same cadence as the Quote panel: one batched request per poll, well inside Yahoo's tolerance.
-const REFRESH_MS = 30_000;
+const MIN_REFRESH_MS = 30_000;
+const REFRESH_MS_PER_SYMBOL = 1_000;
+
+/**
+ * The backend fetches a batch with a few requests in flight under Yahoo's ~2 req/s limit, so a
+ * long list takes about a second per symbol; polling faster would pile batches up.
+ */
+export function refreshIntervalMs(symbolCount: number): number {
+  return Math.max(MIN_REFRESH_MS, symbolCount * REFRESH_MS_PER_SYMBOL);
+}
 
 export function WatchlistPanel({ params, onParamsChange }: PanelProps<WatchlistParams>) {
-  const query = useDataQuery(watchlistRequest(params), { refreshMs: REFRESH_MS });
+  const query = useDataQuery(watchlistRequest(params), {
+    refreshMs: refreshIntervalMs(params.symbols.length),
+    keepPreviousData: true,
+  });
   const [inputError, setInputError] = useState<HbtError | null>(null);
   const provenance = query.data?.kind === "quotes" ? query.data.provenance : null;
 

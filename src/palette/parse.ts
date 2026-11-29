@@ -69,16 +69,13 @@ export const RESERVED_MNEMONICS: ReadonlySet<string> = new Set([
 ]);
 
 /** Connecting words people type ("show me the AAPL chart"); dropped when other tokens remain. */
-const FILLER_WORDS: ReadonlySet<string> = new Set([
-  "OPEN",
-  "SHOW",
-  "ME",
-  "THE",
-  "FOR",
-  "OF",
-  "IN",
-  "ON",
-]);
+const FILLER_WORDS: ReadonlySet<string> = new Set(["OPEN", "SHOW", "THE", "FOR", "OF"]);
+
+/**
+ * Filler that is also a real ticker (ON Semiconductor, IN, ME). Dropped only when two or more
+ * other tokens remain, so "ON chart" is the ticker ON but "chart on AAPL" ignores the "on".
+ */
+const TICKER_FILLER_WORDS: ReadonlySet<string> = new Set(["ME", "IN", "ON"]);
 
 /** Bloomberg yellow keys (market sectors). */
 const MARKET_SECTORS: ReadonlySet<string> = new Set([
@@ -158,6 +155,8 @@ interface Token {
   panels: Map<string, number>;
   /** A full title word, id or synonym: never read as a ticker. */
   keyword: boolean;
+  /** Fully equals a panel mnemonic (GP, DES), as opposed to merely starting a panel word. */
+  exactMnemonic: boolean;
   /** A planned mnemonic with no panel yet. */
   reserved: boolean;
   /** Normalized ticker when the token could be one. */
@@ -181,12 +180,16 @@ function prefixStrength(token: string, word: string): number {
 function classify(text: string, panels: readonly PalettePanel[]): Token {
   const matches = new Map<string, number>();
   let keyword = false;
+  let exactMnemonic = false;
   const note = (id: string, strength: number) => {
     if (strength > (matches.get(id) ?? 0)) matches.set(id, strength);
   };
   for (const def of panels) {
     const { exact, synonyms, mnemonics } = words(def);
-    if (mnemonics.includes(text)) note(def.id, EXACT);
+    if (mnemonics.includes(text)) {
+      note(def.id, EXACT);
+      exactMnemonic = true;
+    }
     if (exact.includes(text)) {
       note(def.id, EXACT);
       keyword = true;
@@ -199,7 +202,14 @@ function classify(text: string, panels: readonly PalettePanel[]): Token {
   }
   const check = checkSymbol(text);
   const ticker = !keyword && check.ok && TICKER_SHAPE.test(check.symbol) ? check.symbol : null;
-  return { text, panels: matches, keyword, reserved: RESERVED_MNEMONICS.has(text), ticker };
+  return {
+    text,
+    panels: matches,
+    keyword,
+    exactMnemonic,
+    reserved: RESERVED_MNEMONICS.has(text),
+    ticker,
+  };
 }
 
 /** The Yahoo-style symbol for a Bloomberg security, or null if it doesn't make a valid one. */
@@ -250,7 +260,9 @@ export function tokenize(query: string): string[] {
   tokens = tokens.map((t) => t.toUpperCase());
   if (tokens.length > 1 && tokens[tokens.length - 1] === "GO") tokens = tokens.slice(0, -1);
   const meaningful = tokens.filter((t) => !FILLER_WORDS.has(t));
-  return meaningful.length > 0 ? meaningful : tokens;
+  if (meaningful.length === 0) return tokens;
+  const others = meaningful.filter((t) => !TICKER_FILLER_WORDS.has(t));
+  return others.length >= 2 ? others : meaningful;
 }
 
 export function actionLabel(target: PaletteTarget, panels: readonly PalettePanel[]): string {
@@ -302,7 +314,13 @@ export function parseQuery(query: string, panels: readonly PalettePanel[]): Pale
         candidates.push({
           symbol: t.ticker,
           tokenAt: i,
-          ambiguous: t.reserved || t.panels.size > 0,
+          // A mere prefix of a panel word ("C", "CHA") is only doubtful when nothing else in
+          // the query names a panel exactly ("C chart" is the ticker C; a lone "cha" is not).
+          ambiguous:
+            t.reserved ||
+            t.exactMnemonic ||
+            (t.panels.size > 0 &&
+              !tokens.some((o, j) => j !== i && o !== null && (o.keyword || o.exactMnemonic))),
         });
       }
     });

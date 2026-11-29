@@ -3,7 +3,9 @@
 HBT does not ship chat, broker execution, Level 2 depth, paid news wires, bonds/credit or ESG
 data. Each is a Rust trait in `src-tauri/src/plugins/` that a real service can implement later.
 Until one is registered, its panel shows an honest "Not connected" state naming what it is for
-and what would connect it. No panel ever shows made-up data.
+and what would connect it. The panel reads this from the backend's `list_plugins` command (and
+shows "Connected" with the provider's name once one is registered); the static text in
+`src/panels/plugins/defs.ts` is the fallback while that loads or if it fails. No panel ever shows made-up data.
 
 | Panel id           | Mnemonics     | Trait             | Source file                                |
 | ------------------ | ------------- | ----------------- | ------------------------------------------ |

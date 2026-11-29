@@ -42,6 +42,28 @@ describe("parseQuery: panel + ticker", () => {
   });
 });
 
+describe("parseQuery: short tickers and filler-word tickers", () => {
+  const cases: [string, string, string][] = [
+    ["C chart", "chart", "C"],
+    ["T chart", "chart", "T"],
+    ["T GP", "chart", "T"],
+    ["D des", "quote", "D"],
+    ["MO chart", "chart", "MO"],
+    ["ON chart", "chart", "ON"],
+    ["chart for AAPL", "chart", "AAPL"],
+    ["chart on AAPL", "chart", "AAPL"],
+    ["show me the AAPL chart", "chart", "AAPL"],
+  ];
+  it.each(cases)("%s -> open %s on %s", (query, panelId, symbol) => {
+    expect(top(query)).toMatchObject({ kind: "open_panel", panelId, symbol });
+  });
+
+  it("tokenize keeps ticker-like filler unless two other tokens remain", () => {
+    expect(tokenize("on chart")).toEqual(["ON", "CHART"]);
+    expect(tokenize("chart on aapl")).toEqual(["CHART", "AAPL"]);
+  });
+});
+
 describe("parseQuery: Bloomberg securities", () => {
   it("maps an index to Yahoo's name", () => {
     expect(top("SPX Index")).toMatchObject({ kind: "set_symbol", symbol: "^GSPC" });

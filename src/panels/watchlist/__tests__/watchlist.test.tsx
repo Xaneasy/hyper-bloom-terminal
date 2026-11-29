@@ -9,6 +9,7 @@ import {
   DEFAULT_WATCHLIST_SYMBOLS,
   MAX_WATCHLIST_SYMBOLS,
   parseWatchlistParams,
+  refreshIntervalMs,
   removeSymbol,
   watchlistPanel,
   watchlistPython,
@@ -156,6 +157,31 @@ describe("watchlistRequest", () => {
     const code = watchlistPython({ symbols: ["AAPL", "MSFT"], symbol: "AAPL" });
     expect(code).toContain('"AAPL US Equity"');
     expect(code).toContain('"MSFT US Equity"');
+  });
+});
+
+describe("buildRows after the list changes", () => {
+  const previous = response([item("AAPL", 1, 1), item("MSFT", 2, 2)]);
+
+  it("keeps rows for symbols still listed and shows only the new one loading", () => {
+    const rows = buildRows(["AAPL", "MSFT", "NVDA"], previous);
+    expect(rows.map((r) => `${r.symbol}:${r.state}`)).toEqual([
+      "AAPL:ok",
+      "MSFT:ok",
+      "NVDA:loading",
+    ]);
+  });
+
+  it("drops a removed symbol at once", () => {
+    expect(buildRows(["MSFT"], previous).map((r) => r.symbol)).toEqual(["MSFT"]);
+  });
+});
+
+describe("refreshIntervalMs", () => {
+  it("is 30 s for short lists and about a second per symbol beyond that", () => {
+    expect(refreshIntervalMs(0)).toBe(30_000);
+    expect(refreshIntervalMs(30)).toBe(30_000);
+    expect(refreshIntervalMs(50)).toBe(50_000);
   });
 });
 

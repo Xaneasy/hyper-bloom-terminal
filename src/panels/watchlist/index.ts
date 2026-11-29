@@ -26,7 +26,7 @@ export const watchlistPanel: PanelDef<WatchlistParams> = {
   toPython: watchlistPython,
 };
 
-export { WatchlistPanel, WatchlistBody, WatchlistRow } from "./WatchlistPanel";
+export { WatchlistPanel, WatchlistBody, WatchlistRow, refreshIntervalMs } from "./WatchlistPanel";
 export {
   addSymbol,
   cleanSymbols,

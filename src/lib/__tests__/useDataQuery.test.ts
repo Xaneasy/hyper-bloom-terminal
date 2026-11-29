@@ -63,6 +63,16 @@ describe("queryReducer", () => {
     expect(s.data).toBeUndefined();
   });
 
+  it("keeps previous data across a request change when keepPrevious is set", () => {
+    const s = queryReducer(loaded(K1, 1, 100), {
+      type: "start",
+      id: 2,
+      key: K2,
+      keepPrevious: true,
+    });
+    expect(s).toMatchObject({ status: "loading", key: K2, data: response(100) });
+  });
+
   it("ignores responses from older requests", () => {
     let s = queryReducer(loaded(K1, 1, 100), { type: "start", id: 2, key: K1 });
     s = queryReducer(s, { type: "start", id: 3, key: K1 });
@@ -103,5 +113,11 @@ describe("viewOf", () => {
 
   it("passes through state for the current key", () => {
     expect(viewOf(loaded(K1, 1, 100), K1).data).toEqual(response(100));
+  });
+
+  it("shows old data as loading under a new key only with keepPrevious", () => {
+    const s = loaded(K1, 1, 100);
+    expect(viewOf(s, K2, true)).toEqual({ status: "loading", data: response(100) });
+    expect(viewOf(s, null, true)).toEqual({ status: "idle" });
   });
 });

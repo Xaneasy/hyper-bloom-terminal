@@ -15,6 +15,8 @@ export type ResponseOf<K extends DataRequest["kind"]> = Extract<DataResponse, { 
 export interface Ipc {
   query<K extends DataRequest["kind"]>(req: RequestOf<K>): Promise<ResponseOf<K>>;
   listCapabilities(): Promise<CapabilityStatus[]>;
+  /** Raw `list_plugins` response; validate with `parsePluginStatuses`. */
+  listPlugins(): Promise<unknown>;
 }
 
 /**
@@ -58,6 +60,9 @@ export function createIpc(invoke: InvokeFn): Ipc {
     listCapabilities() {
       return call<CapabilityStatus[]>(invoke, "list_capabilities");
     },
+    listPlugins() {
+      return call<unknown>(invoke, "list_plugins");
+    },
   };
 }
 
@@ -65,5 +70,7 @@ export const ipc: Ipc = createIpc((cmd, args) => tauriInvoke(cmd, args));
 
 export const query: Ipc["query"] = (req) => ipc.query(req);
 export const listCapabilities: Ipc["listCapabilities"] = () => ipc.listCapabilities();
+
+export const listPlugins: Ipc["listPlugins"] = () => ipc.listPlugins();
 
 export default ipc;

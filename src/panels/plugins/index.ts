@@ -22,6 +22,8 @@ function toPanelDef(def: PluginPanelDef): PanelDef<PluginParams> {
 
 export const pluginPanels: PanelDef<PluginParams>[] = PLUGIN_PANEL_DEFS.map(toPanelDef);
 
-export { PluginPanel, PLUGIN_DOCS } from "./PluginPanel";
+export { PluginPanel, PluginPanelView, PLUGIN_DOCS } from "./PluginPanel";
+export { parsePluginStatuses, statusFor } from "./status";
+export type { PluginStatus } from "./status";
 export { PLUGIN_PANEL_DEFS } from "./defs";
 export type { PluginPanelDef } from "./defs";

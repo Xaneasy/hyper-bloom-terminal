@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { panels } from "../..";
-import { PLUGIN_PANEL_DEFS, PluginPanel } from "..";
+import {
+  PLUGIN_PANEL_DEFS,
+  PluginPanel,
+  PluginPanelView,
+  parsePluginStatuses,
+  statusFor,
+} from "..";
 
 const IDS = [
   "plugin-chat",
@@ -41,5 +47,42 @@ describe("plug-in panels", () => {
     expect(html).toContain("Level 2 order book");
     expect(html).toContain("Needs a depth-data (Level 2) provider.");
     expect(html).toContain("docs/PLUGINS.md");
+  });
+});
+
+describe("list_plugins status", () => {
+  const depth = PLUGIN_PANEL_DEFS[2];
+  const wire = (state: string, name: string | null) => ({
+    kind: "depth",
+    state,
+    provider_id: name === null ? null : "test-provider",
+    provider_name: name,
+    purpose: "Backend purpose",
+    needs: "Backend needs.",
+  });
+
+  it("parses valid entries and drops malformed ones", () => {
+    const good = wire("connected", "Test Provider");
+    expect(parsePluginStatuses([good, { kind: "nope" }, null, wire("weird", null)])).toEqual([
+      good,
+    ]);
+    expect(parsePluginStatuses("x")).toEqual([]);
+  });
+
+  it("renders the backend text when not connected", () => {
+    const status = statusFor(parsePluginStatuses([wire("not_connected", null)]), "depth");
+    const html = renderToStaticMarkup(<PluginPanelView def={depth} status={status} />);
+    expect(html).toContain("Not connected");
+    expect(html).toContain("Backend purpose");
+    expect(html).toContain("Backend needs.");
+  });
+
+  it("renders Connected with the provider name", () => {
+    const status = statusFor(parsePluginStatuses([wire("connected", "Test Provider")]), "depth");
+    const html = renderToStaticMarkup(<PluginPanelView def={depth} status={status} />);
+    expect(html).toContain("Connected");
+    expect(html).toContain("Test Provider");
+    expect(html).toContain("arrives with the provider");
+    expect(html).not.toContain("Not connected");
   });
 });
