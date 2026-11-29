@@ -94,11 +94,14 @@ describe("chart panel def", () => {
   it("builds the SDK snippet", () => {
     expect(chartPanel.toPython?.(params())).toBe(
       "import hyperbloom as hbt\n\n" +
-        'hbt.bdh("AAPL US Equity", ["PX_OPEN", "PX_HIGH", "PX_LOW", "PX_LAST", "VOLUME"], range="6mo", interval="1d")',
+        'hbt.bdh("AAPL", ["PX_OPEN", "PX_HIGH", "PX_LOW", "PX_LAST", "VOLUME"], range="6mo", interval="1d")',
     );
     expect(chartPanel.toPython?.(params({ symbol: 'a"b', range: "5d", interval: "5m" }))).toContain(
-      'hbt.bdh("A\\"B US Equity", [',
+      'hbt.bdh("A\\"B", [',
     );
+    for (const s of ["EURUSD=X", "BTC-USD", "^GSPC"]) {
+      expect(chartPanel.toPython?.(params({ symbol: s }))).toContain(`hbt.bdh("${s}", [`);
+    }
   });
 });
 

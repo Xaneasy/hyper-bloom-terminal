@@ -200,15 +200,18 @@ describe("quote panel def", () => {
     expect(quotePanel.toRequest?.(p("  "))).toBeNull();
   });
 
-  it("builds the SDK snippet", () => {
+  it("builds the SDK snippet with the plain symbol", () => {
     expect(quotePanel.toPython?.(p("AAPL"))).toBe(
-      'import hyperbloom as hbt\n\nhbt.bdp("AAPL US Equity", ["PX_LAST", "CHG_NET_1D", "CHG_PCT_1D", "VOLUME"])',
+      'import hyperbloom as hbt\n\nhbt.bdp("AAPL", ["PX_LAST", "CHG_NET_1D", "CHG_PCT_1D", "VOLUME"])',
     );
-    expect(quotePanel.toPython?.(p("tsla"))).toContain('hbt.bdp("TSLA US Equity"');
+    expect(quotePanel.toPython?.(p("tsla"))).toContain('hbt.bdp("TSLA", [');
+    for (const s of ["EURUSD=X", "BTC-USD", "^GSPC"]) {
+      expect(quotePanel.toPython?.(p(s))).toContain(`hbt.bdp("${s}", [`);
+    }
   });
 
   it("escapes quotes so the snippet stays valid Python", () => {
-    expect(quotePanel.toPython?.(p('A"B'))).toContain('hbt.bdp("A\\"B US Equity"');
+    expect(quotePanel.toPython?.(p('A"B'))).toContain('hbt.bdp("A\\"B", [');
   });
 });
 

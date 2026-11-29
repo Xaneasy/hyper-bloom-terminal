@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { cx } from "./cx";
+import { PanelMenu } from "./PanelMenu";
+import { PanelMenuContext } from "./menuLogic";
 import "./PanelHeader.css";
 
 export interface PanelHeaderProps {
@@ -13,12 +15,18 @@ export interface PanelHeaderProps {
 }
 
 export function PanelHeader({ title, mnemonic, symbol, actions, className }: PanelHeaderProps) {
+  const menu = useContext(PanelMenuContext);
   return (
     <header className={cx("hbt-panel-header", className)}>
       {mnemonic && <span className="hbt-panel-header__mnemonic">{mnemonic}</span>}
       <h2 className="hbt-panel-header__title">{title}</h2>
       {symbol && <span className="hbt-panel-header__symbol">{symbol}</span>}
-      {actions != null && <div className="hbt-panel-header__actions">{actions}</div>}
+      {(actions != null || menu) && (
+        <div className="hbt-panel-header__actions">
+          {actions}
+          {menu && <PanelMenu />}
+        </div>
+      )}
     </header>
   );
 }

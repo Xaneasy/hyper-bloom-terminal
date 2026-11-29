@@ -155,9 +155,12 @@ describe("watchlistRequest", () => {
   });
 
   it("has a Python equivalent naming every symbol", () => {
-    const code = watchlistPython({ symbols: ["AAPL", "MSFT"], symbol: "AAPL" });
-    expect(code).toContain('"AAPL US Equity"');
-    expect(code).toContain('"MSFT US Equity"');
+    expect(watchlistPython({ symbols: ["AAPL", "MSFT"], symbol: "AAPL" })).toBe(
+      'import hyperbloom as hbt\n\nhbt.bdp(["AAPL", "MSFT"], ["PX_LAST", "CHG_NET_1D", "CHG_PCT_1D"])',
+    );
+    expect(watchlistPython({ symbols: ["EURUSD=X", "BTC-USD", "^GSPC"], symbol: "" })).toContain(
+      '["EURUSD=X", "BTC-USD", "^GSPC"]',
+    );
   });
 });
 

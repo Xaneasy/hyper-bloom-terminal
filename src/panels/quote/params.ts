@@ -1,3 +1,4 @@
+import { quoteSnippet } from "../../lib/python";
 import type { DataRequest, HbtError } from "../../lib/types";
 
 export interface QuoteParams {
@@ -89,11 +90,7 @@ export function quoteRequest(p: QuoteParams): DataRequest | null {
   return symbol ? { kind: "quote", symbol } : null;
 }
 
-/** The SDK call M4 implements. JSON.stringify yields a valid Python string literal for tickers. */
+/** The SDK call for this panel; a blank symbol yields valid Python (the menu disables copy). */
 export function quotePython(p: QuoteParams): string {
-  const security = JSON.stringify(`${normalizeSymbol(p.symbol) ?? ""} US Equity`);
-  return (
-    "import hyperbloom as hbt\n\n" +
-    `hbt.bdp(${security}, ["PX_LAST", "CHG_NET_1D", "CHG_PCT_1D", "VOLUME"])`
-  );
+  return quoteSnippet(normalizeSymbol(p.symbol) ?? "");
 }

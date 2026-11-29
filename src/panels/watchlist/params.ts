@@ -1,4 +1,5 @@
 import type { DataRequest, HbtError } from "../../lib/types";
+import { watchlistSnippet } from "../../lib/python";
 import { checkSymbol, isSymbol, normalizeSymbol } from "../quote/params";
 
 /**
@@ -59,13 +60,9 @@ export function watchlistRequest(p: WatchlistParams): DataRequest | null {
   return p.symbols.length > 0 ? { kind: "quotes", symbols: p.symbols } : null;
 }
 
-/** The SDK call M4 implements, one bdp over every symbol. */
+/** One bdp over every symbol. */
 export function watchlistPython(p: WatchlistParams): string {
-  const securities = p.symbols.map((s) => `${s} US Equity`);
-  return (
-    "import hyperbloom as hbt\n\n" +
-    `hbt.bdp(${JSON.stringify(securities)}, ["PX_LAST", "CHG_NET_1D", "CHG_PCT_1D"])`
-  );
+  return watchlistSnippet(p.symbols);
 }
 
 export type ListEdit =

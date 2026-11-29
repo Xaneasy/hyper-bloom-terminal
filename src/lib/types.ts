@@ -88,6 +88,13 @@ export type DataRequest =
   | { kind: "quotes"; symbols: string[] }
   | { kind: "bars"; symbol: string; interval: Interval; span: Span };
 
+export type ExportFormat = "csv" | "parquet" | "json";
+/** Absolute path written and rows exported (docs/CONTRACTS.md, `export_data`). */
+export interface ExportResult {
+  path: string;
+  rows: number;
+}
+
 /** Internally tagged: the Envelope fields sit next to `kind`. */
 export type DataResponse =
   | { kind: "quote"; data: Quote; provenance: Provenance }

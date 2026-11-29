@@ -4,6 +4,8 @@ import {
   type CapabilityStatus,
   type DataRequest,
   type DataResponse,
+  type ExportFormat,
+  type ExportResult,
   type HbtError,
 } from "./types";
 
@@ -17,6 +19,8 @@ export interface Ipc {
   listCapabilities(): Promise<CapabilityStatus[]>;
   /** Raw `list_plugins` response; validate with `parsePluginStatuses`. */
   listPlugins(): Promise<unknown>;
+  /** Null when the user cancels the save dialog. */
+  exportData(req: DataRequest, format: ExportFormat): Promise<ExportResult | null>;
 }
 
 /**
@@ -63,6 +67,9 @@ export function createIpc(invoke: InvokeFn): Ipc {
     listPlugins() {
       return call<unknown>(invoke, "list_plugins");
     },
+    exportData(req, format) {
+      return call<ExportResult | null>(invoke, "export_data", { req, format });
+    },
   };
 }
 
@@ -72,5 +79,6 @@ export const query: Ipc["query"] = (req) => ipc.query(req);
 export const listCapabilities: Ipc["listCapabilities"] = () => ipc.listCapabilities();
 
 export const listPlugins: Ipc["listPlugins"] = () => ipc.listPlugins();
+export const exportData: Ipc["exportData"] = (req, format) => ipc.exportData(req, format);
 
 export default ipc;

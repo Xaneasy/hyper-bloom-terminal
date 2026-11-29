@@ -1,3 +1,4 @@
+import { chartSnippet } from "../../lib/python";
 import type { DataRequest, Interval, RangeKey } from "../../lib/types";
 import { isSymbol, normalizeSymbol } from "../quote/params";
 
@@ -154,14 +155,8 @@ export function chartRequest(p: ChartParams): DataRequest | null {
   return { kind: "bars", symbol, interval: p.interval, span: { kind: "range", range: p.range } };
 }
 
-/** The SDK call M4 implements. JSON.stringify yields valid Python string literals. */
 export function chartPython(p: ChartParams): string {
-  const security = JSON.stringify(`${normalizeSymbol(p.symbol) ?? ""} US Equity`);
-  const fields = '["PX_OPEN", "PX_HIGH", "PX_LOW", "PX_LAST", "VOLUME"]';
-  return (
-    "import hyperbloom as hbt\n\n" +
-    `hbt.bdh(${security}, ${fields}, range=${JSON.stringify(p.range)}, interval=${JSON.stringify(p.interval)})`
-  );
+  return chartSnippet(normalizeSymbol(p.symbol) ?? "", p.range, p.interval);
 }
 
 /** Stable identity for toggling and React keys. */
