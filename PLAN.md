@@ -5,7 +5,7 @@ Mode: unattended
 Phase: build
 Current milestone: M3 — Command palette, Settings + keys, Watchlist, plug-in empty states
 Branch: feat/v1-foundation
-Last updated: 2026-11-29
+Last updated: 2026-11-30
 
 ## Scope
 - Idea: A modern, practical alternative to the Bloomberg Terminal. Out of the box it is a clean
@@ -117,14 +117,14 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - [x] T2.7 Pop-out: async Rust `open_panel_window` → WebviewWindow `panel-<uuid>`, `?mode=popout&state=`, close event; capabilities `panel-*`; PopoutRoot; findings in RESEARCH.md — files: src-tauri/src/windows/popout.rs, src-tauri/capabilities/default.json, src/workspace/popout.ts, src/PopoutRoot.tsx, src/main.tsx, docs/RESEARCH.md — (parallel: yes)
 - [x] T2.8 Wiring — files: lib.rs, panels/index.ts, App.tsx, defaultLayout.ts, workspace/{GroupActions,Workspace,popoutSession}.ts(x) — (parallel: no)
 
-### M3: Command palette, Settings + keys, Watchlist, plug-in empty states (M) — done when: Cmd/Ctrl+K "AAPL chart", "AAPL GP", "AAPL US Equity DES" open the right linked panel; a Finnhub key saved in Settings appears in Keychain and no command returns it (test); key add/remove updates empty states live; EDGAR contact persists; Watchlist shows real quotes; 6 plug-in panels show documented empty states — [todo]
-- [ ] T3.1 Palette parser (tickers incl. "AAPL US Equity", keywords, mnemonics, `<GO>`), ranked actions; table tests — files: src/palette/parse.ts, tests — (parallel: yes)
-- [ ] T3.2 Palette UI (cmdk), hotkey, recents, actions — files: src/palette/*, package.json — (parallel: no, after T3.1)
-- [ ] T3.3 SecretStore trait (keyring + in-memory), settings (plugin-store), set/delete_api_key, key_status (bools), get/update_settings, `hbt://capabilities-changed`; tests — files: src-tauri/src/{secrets.rs,settings.rs}, src-tauri/src/commands/settings.rs, Cargo.toml — (parallel: yes)
-- [ ] T3.4 Settings panel — files: src/panels/settings/* — (parallel: yes)
-- [ ] T3.5 Plug-in traits (Chat, Execution, Depth, NewsWire, Credit, ESG) + 6 empty-state panels + docs/PLUGINS.md — files: src-tauri/src/plugins/*, src/panels/plugins/*, docs/PLUGINS.md — (parallel: yes)
-- [ ] T3.6 Watchlist (persisted, link on click, batched quotes under limiter) — files: src/panels/watchlist/*, src-tauri/src/providers/yahoo/quotes.rs — (parallel: yes)
-- [ ] T3.7 Wiring (Quotes variant, palette mount, default layout) — (parallel: no)
+### M3: Command palette, Settings + keys, Watchlist, plug-in empty states (M) — done when: Cmd/Ctrl+K "AAPL chart", "AAPL GP", "AAPL US Equity DES" open the right linked panel; a Finnhub key saved in Settings appears in Keychain and no command returns it (test); key add/remove updates empty states live; EDGAR contact persists; Watchlist shows real quotes; 6 plug-in panels show documented empty states — [in progress]
+- [x] T3.1 Palette parser (tickers incl. "AAPL US Equity", keywords, mnemonics, `<GO>`), ranked actions; table tests — files: src/palette/parse.ts, tests — (parallel: yes)
+- [x] T3.2 Palette UI (cmdk), hotkey, recents, actions — files: src/palette/*, package.json — (parallel: no, after T3.1)
+- [x] T3.3 SecretStore trait (keyring + in-memory), settings (plugin-store), set/delete_api_key, key_status (bools), get/update_settings, `hbt://capabilities-changed`; tests — files: src-tauri/src/{secrets.rs,settings.rs}, src-tauri/src/commands/settings.rs, Cargo.toml — (parallel: yes)
+- [x] T3.4 Settings panel — files: src/panels/settings/* — (parallel: yes)
+- [x] T3.5 Plug-in traits (Chat, Execution, Depth, NewsWire, Credit, ESG) + 6 empty-state panels + docs/PLUGINS.md — files: src-tauri/src/plugins/*, src/panels/plugins/*, docs/PLUGINS.md — (parallel: yes)
+- [x] T3.6 Watchlist (persisted, link on click, batched quotes under limiter) — files: src/panels/watchlist/*, src-tauri/src/providers/yahoo/quotes.rs — (parallel: yes)
+- [x] T3.7 Wiring (Quotes variant, palette mount, default layout) — (parallel: no)
 
 ### M4: Local API + Python SDK (L) — done when: with the app running, `pip install -e sdk/python` works; `hbt.bdh("AAPL","close",start,end)` equals the Chart panel data (pytest -m live); bdp, bdib, `hbt.sql()` work; no-token → 401; "Copy as Python" from Quote/Chart/Watchlist runs as-is — [todo]
 - [ ] T4.1 axum API on 127.0.0.1:port, per-launch token in `<app data>/api.json` (0600), bearer auth (constant-time), /v1/health, /capabilities, /query, /bars, /quote, /sql, /export; tower tests — files: src-tauri/src/api/* — (parallel: yes)
@@ -215,6 +215,7 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 ## Checkpoints
 - M1 build: b76f329 — M1 reviewed: 4d02d1f
 - M2 build: addfb26 — M2 recovered fixes: 59cb3ec — M2 reviewed: 2c3dc82
+- M3 build: a522599
 
 ## Autonomy (filled in during prep, 2026-11-29)
 - Approved dependencies: the shortlist in docs/RESEARCH.md + every item under "Dependencies by milestone"
@@ -287,6 +288,7 @@ registry, one `DataRequest` enum shared by IPC `query` and API `/v1/query`, `Dat
 - In-app scripting / backtest panel — biggest effort, quants already do this in Python via the SDK.
 
 ## Log
+- 2026-11-30 M3 build (a522599): finished partial run (Quotes batch via per-symbol Quote, keychain SecretStore, settings.json, list_plugins, cmdk palette, Settings/Watchlist/6 plug-in panels, docs/PLUGINS.md). Gate green (609 vitest, 266 cargo). Review r1 next.
 - 2026-11-29 M2 review: found ~2k lines of uncommitted review fixes + not_found fall-through from an unlogged
   run; check.sh green (421 vitest, 183 cargo) → committed 7268509, 59cb3ec. Fresh M2 review (round 1) running
   over bdc29c0..59cb3ec.
