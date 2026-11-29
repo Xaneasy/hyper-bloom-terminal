@@ -133,7 +133,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// For tests, and as a session-only fallback when the OS keychain is unavailable.
+/// In-memory store for tests; the app always uses `KeychainSecretStore`.
 #[derive(Default)]
 pub struct MemorySecretStore {
     values: Mutex<HashMap<KeyName, SecretValue>>,
@@ -215,6 +215,14 @@ impl KeychainSecretStore {
         }
     }
 
+    /// Fills the presence cache for every key (blocking keychain reads), so later `has` calls
+    /// never touch the keychain. Call from a blocking thread at startup.
+    pub fn warm_presence(&self) {
+        for name in KeyName::ALL {
+            self.has(name);
+        }
+    }
+
     fn entry(&self, name: KeyName) -> HbtResult<keyring::Entry> {
         keyring::Entry::new(&self.service, name.as_str())
             .map_err(|e| keychain_error("open the keychain entry for", name, &e))
@@ -273,10 +281,11 @@ impl SecretStore for KeychainSecretStore {
     }
 
     fn has(&self, name: KeyName) -> bool {
-        let mut presence = lock(&self.presence);
-        if let Some(&present) = presence.get(&name) {
+        if let Some(&present) = lock(&self.presence).get(&name) {
             return present;
         }
+        // The keychain read runs without the lock so a slow or prompting keychain can't block
+        // other callers; app setup warms the cache off the async workers (`warm_presence`).
         // A failed read (locked keychain, denied prompt) is cached as absent rather than
         // retried on every query; saving the key again in Settings fixes it.
         let present = match self.read(name) {
@@ -286,8 +295,8 @@ impl SecretStore for KeychainSecretStore {
                 false
             }
         };
-        presence.insert(name, present);
-        present
+        // A set/delete may have landed during the read; its entry is newer, so keep it.
+        *lock(&self.presence).entry(name).or_insert(present)
     }
 }
 

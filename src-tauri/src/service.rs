@@ -22,6 +22,9 @@ use crate::store::Store;
 /// providers added later can go above it and still have it as the fallback.
 pub const YAHOO_PRIORITY: i32 = 100;
 
+/// Most symbols of one `Quotes` batch fetched at the same time.
+const BATCH_CONCURRENCY: usize = 3;
+
 pub struct DataService {
     registry: ProviderRegistry,
     keys: Arc<dyn KeyPresence>,
@@ -99,8 +102,11 @@ impl DataService {
         Ok(resp)
     }
 
-    /// A batch is one `Quote` query per (already de-duplicated) symbol, all in flight together;
-    /// the HTTP client's per-host limiter is what actually paces the upstream calls. A failing
+    /// A batch is one `Quote` query per (already de-duplicated) symbol, with at most
+    /// `BATCH_CONCURRENCY` in flight. Starting all of them at once would saturate the host's
+    /// rate limiter for tens of seconds (it is not FIFO), starving any single request from
+    /// another panel; with a small window those get limiter capacity between batch fetches.
+    /// A failing
     /// symbol becomes that item's error, never the batch's. Only when every symbol failed is
     /// the first item's error returned as the call's error: it is then the same answer a single
     /// `Quote` would give (e.g. `network` when offline), and there is no data to summarize.
@@ -109,13 +115,21 @@ impl DataService {
         symbols: Vec<String>,
         now: DateTime<Utc>,
     ) -> HbtResult<DataResponse> {
+        let window = Arc::new(tokio::sync::Semaphore::new(BATCH_CONCURRENCY));
         let futures: Vec<BoxFuture<'_, HbtResult<DataResponse>>> = symbols
             .iter()
             .map(|symbol| {
                 let req = DataRequest::Quote {
                     symbol: symbol.clone(),
                 };
-                Box::pin(async move { self.query_one(&req, now).await }) as BoxFuture<'_, _>
+                let window = Arc::clone(&window);
+                Box::pin(async move {
+                    // The semaphore is never closed, so acquire cannot fail.
+                    let _slot = window.acquire().await.map_err(|e| {
+                        HbtError::Internal(format!("batch window closed unexpectedly: {e}"))
+                    })?;
+                    self.query_one(&req, now).await
+                }) as BoxFuture<'_, _>
             })
             .collect();
         let results = join_all(futures).await;
@@ -323,6 +337,24 @@ mod tests {
         /// Fails only for this symbol, answers the rest.
         FailFor(&'static str, HbtError),
         WrongKind,
+        /// Holds every symbol except `SOLO` until the gate is given permits.
+        Gated(Arc<Gate>),
+    }
+
+    struct Gate {
+        release: tokio::sync::Semaphore,
+        inflight: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Gate {
+        fn closed() -> Self {
+            Self {
+                release: tokio::sync::Semaphore::new(0),
+                inflight: Default::default(),
+                peak: Default::default(),
+            }
+        }
     }
 
     /// Test-only provider with a scripted outcome. It appends its id to a shared log on every
@@ -356,6 +388,17 @@ mod tests {
                 Behavior::Fail(err) => Err(err.clone()),
                 Behavior::FailFor(symbol, err) if req.symbol() == *symbol => Err(err.clone()),
                 Behavior::FailFor(..) => Ok(response(req.capability(), req.symbol(), self.id)),
+                Behavior::Gated(gate) => {
+                    use std::sync::atomic::Ordering::SeqCst;
+                    if req.symbol() != "SOLO" {
+                        let now = gate.inflight.fetch_add(1, SeqCst) + 1;
+                        gate.peak.fetch_max(now, SeqCst);
+                        let permit = gate.release.acquire().await.unwrap();
+                        permit.forget();
+                        gate.inflight.fetch_sub(1, SeqCst);
+                    }
+                    Ok(response(req.capability(), req.symbol(), self.id))
+                }
                 Behavior::WrongKind => {
                     let other = match req.capability() {
                         Capability::Quote => Capability::Bars,
@@ -825,6 +868,48 @@ mod tests {
             assert_eq!(item.provenance.as_ref().unwrap().source, "only");
         }
         assert_eq!(calls(&log).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn large_batch_leaves_room_for_a_single_quote() {
+        use std::sync::atomic::Ordering::SeqCst;
+        use std::time::Duration;
+
+        let gate = Arc::new(Gate::closed());
+        let (svc, log) = Harness::new()
+            .with("only", 0, None, Behavior::Gated(Arc::clone(&gate)))
+            .service();
+        let svc = Arc::new(svc);
+        let symbols: Vec<String> = (0..20).map(|i| format!("S{i}")).collect();
+        let batch_task = tokio::spawn({
+            let svc = Arc::clone(&svc);
+            async move { svc.query(DataRequest::Quotes { symbols }).await }
+        });
+
+        // Let the batch fill its window, then give it time to overshoot if it were going to.
+        while gate.inflight.load(SeqCst) < BATCH_CONCURRENCY {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(gate.inflight.load(SeqCst), BATCH_CONCURRENCY);
+
+        // A single quote is not held up by the stalled batch.
+        let solo = tokio::time::timeout(Duration::from_secs(5), svc.query(quote("SOLO")))
+            .await
+            .expect("single quote waited for the batch")
+            .unwrap();
+        assert_eq!(solo.capability(), Capability::Quote);
+        assert!(!batch_task.is_finished());
+
+        gate.release.add_permits(20);
+        let resp = tokio::time::timeout(Duration::from_secs(5), batch_task)
+            .await
+            .expect("batch did not finish")
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch(resp).items.len(), 20);
+        assert_eq!(gate.peak.load(SeqCst), BATCH_CONCURRENCY);
+        assert_eq!(calls(&log).len(), 21);
     }
 
     #[tokio::test]

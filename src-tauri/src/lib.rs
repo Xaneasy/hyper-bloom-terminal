@@ -37,6 +37,9 @@ pub fn run() {
             // One keychain-backed store serves both roles: the registry asks it "is this key
             // present" on every query, and the settings commands write to it.
             let keychain = Arc::new(secrets::KeychainSecretStore::new());
+            // Keychain reads can block (or prompt), so do the first ones off the async workers.
+            let warm = Arc::clone(&keychain);
+            tauri::async_runtime::spawn_blocking(move || warm.warm_presence());
             let keys: Arc<dyn providers::KeyPresence> = keychain.clone();
             let secret_store: Arc<dyn secrets::SecretStore> = keychain;
             app.manage(commands::settings::SecretsState(secret_store));
